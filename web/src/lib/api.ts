@@ -46,6 +46,20 @@ export interface StatusData {
   relations: number;
 }
 
+export interface CompileStatus {
+  pending: number;
+  leased: number;
+  done: number;
+  failed: number;
+  active_owner?: string;
+  last_heartbeat?: string;
+  phase?: string;
+  current_item?: string;
+  phase_done?: number;
+  phase_total?: number;
+  phase_errors?: number;
+}
+
 export async function fetchTree(): Promise<TreeData> {
   const res = await fetch(`${BASE}/api/tree`, { headers: authHeaders() });
   return res.json();
@@ -71,5 +85,10 @@ export async function fetchGraph(center?: string, depth = 2): Promise<GraphData>
 
 export async function fetchStatus(): Promise<StatusData> {
   const res = await fetch(`${BASE}/api/status`, { headers: authHeaders() });
+  return res.json();
+}
+
+export async function fetchCompileStatus(): Promise<CompileStatus> {
+  const res = await fetch(`${BASE}/api/compile/status`, { headers: authHeaders() });
   return res.json();
 }

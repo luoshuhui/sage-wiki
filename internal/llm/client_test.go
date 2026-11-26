@@ -1,13 +1,17 @@
 package llm
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	sagelog "github.com/xoai/sage-wiki/internal/log"
 )
 
 func TestOpenAIFormat(t *testing.T) {
@@ -478,4 +482,44 @@ func keys(m map[string]interface{}) []string {
 		ks = append(ks, k)
 	}
 	return ks
+}
+
+func TestClient_DebugRequestLogs(t *testing.T) {
+	var buf bytes.Buffer
+	restore := sagelog.SetLoggerForTest(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	})))
+	defer restore()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{
+				{"content": map[string]any{"parts": []map[string]string{{"text": "ok"}}}},
+			},
+			"usageMetadata": map[string]int{
+				"promptTokenCount":     12,
+				"candidatesTokenCount": 5,
+				"totalTokenCount":      17,
+			},
+		})
+	}))
+	defer server.Close()
+
+	client, err := NewClient("gemini", "secret-token", server.URL, 1000)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	if _, err := client.ChatCompletion([]Message{{Role: "user", Content: "hi"}}, CallOpts{Model: "gemini-2.5-flash"}); err != nil {
+		t.Fatalf("ChatCompletion: %v", err)
+	}
+
+	out := buf.String()
+	for _, want := range []string{"llm request start", "llm request done", "llm usage", "status=200", "duration="} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in debug logs:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "secret-token") {
+		t.Errorf("API key leaked into debug logs:\n%s", out)
+	}
 }

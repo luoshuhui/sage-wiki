@@ -122,14 +122,13 @@ const MaxNameLen = 255
 // encoding attempt, not a decoded separator (SPEC-08 AC1).
 var encodedTraversalRe = regexp.MustCompile(`(?i)%(2e|2f|5c)`)
 
-// conceptIDRe is the shared concept-identifier shape (SPEC-08 D3): the
-// REST edge rule (internal/api conceptIDShape) promoted to the single
-// ingestion-guard home.
-var conceptIDRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+// conceptIDRe is the shared concept-identifier shape (SPEC-08 D3): allows lowercase
+// letters, Unicode caseless letters (e.g. CJK), and digits separated by hyphens.
+var conceptIDRe = regexp.MustCompile(`^[\p{Ll}\p{Lo}\p{Nd}]+(-[\p{Ll}\p{Lo}\p{Nd}]+)*$`)
 
 // ValidConceptID reports whether s matches the concept-identifier charset.
 func ValidConceptID(s string) bool {
-	return conceptIDRe.MatchString(s)
+	return len(s) > 0 && len(s) <= MaxNameLen && !lookalikeRune(s) && conceptIDRe.MatchString(s)
 }
 
 // ValidateRel rejects untrusted workspace-relative path inputs that could

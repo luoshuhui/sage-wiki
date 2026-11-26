@@ -976,15 +976,24 @@ func (s *WebServer) handleCompileStatus(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "compile stats unavailable", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	resp := map[string]any{
 		"pending":        stats.ByStatus["pending"],
 		"leased":         stats.ByStatus["leased"],
 		"done":           stats.ByStatus["done"],
 		"failed":         stats.ByStatus["failed"],
 		"active_owner":   stats.ActiveOwner,
 		"last_heartbeat": stats.LastHeartbeat,
-	})
+	}
+	if s.progress != nil {
+		snap := s.progress.Snapshot()
+		resp["phase"] = snap.Phase
+		resp["current_item"] = snap.Item
+		resp["phase_done"] = snap.Done
+		resp["phase_total"] = snap.Total
+		resp["phase_errors"] = snap.Errors
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
 }
 
 // handleCompileProgress streams compile events as SSE (P2-3, spec C6),

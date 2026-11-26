@@ -3,16 +3,19 @@ package compiler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/xoai/sage-wiki/internal/llm"
 	"github.com/xoai/sage-wiki/internal/log"
 	"github.com/xoai/sage-wiki/internal/manifest"
 	"github.com/xoai/sage-wiki/internal/metrics"
+	"github.com/xoai/sage-wiki/internal/pathsafe"
 	"github.com/xoai/sage-wiki/internal/prompts"
 )
 
@@ -90,6 +93,24 @@ func ExtractConcepts(
 	concurrency int,
 	pr *prompts.Registry,
 	temp *float64,
+	language string,
+) ([]ExtractedConcept, error) {
+	return extractConceptsWithGuard(ctx, summaries, existingConcepts, client, model, batchSize, maxTokens, concurrency, pr, temp, language, nil)
+}
+
+func extractConceptsWithGuard(
+	ctx context.Context,
+	summaries []SummaryResult,
+	existingConcepts map[string]manifest.Concept,
+	client *llm.Client,
+	model string,
+	batchSize int,
+	maxTokens int,
+	concurrency int,
+	pr *prompts.Registry,
+	temp *float64,
+	language string,
+	guard *ModelErrorGuard,
 ) ([]ExtractedConcept, error) {
 	defer metrics.ObserveDuration(metrics.HistogramNamed("compile_pass_duration_seconds", metrics.CompileBuckets(), "pass", "extract"), time.Now())
 	if ctx == nil {
@@ -170,7 +191,7 @@ func ExtractConcepts(
 
 			// Don't start a batch's LLM call if the compile was cancelled while
 			// this goroutine waited for a concurrency slot.
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || (guard != nil && guard.Tripped()) {
 				return
 			}
 
@@ -200,6 +221,9 @@ func ExtractConcepts(
 				log.Error("render extract_concepts prompt failed", "batch", b.index+1, "error", err)
 				return
 			}
+			if language != "" {
+				prompt += prompts.ConceptNameLanguageInstruction(language)
+			}
 
 			// P2-4: schema-guaranteed JSON where the provider supports it;
 			// fallback = plain completion + shared fence-strip (same
@@ -211,6 +235,9 @@ func ExtractConcepts(
 				{Role: "user", Content: prompt},
 			}, ConceptsSchema, llm.CallOpts{Model: model, MaxTokens: maxTokens, Temperature: temp})
 			if err != nil {
+				if guard != nil && !errors.Is(err, context.Canceled) {
+					guard.RecordError(err)
+				}
 				recordFailure(b.index, fmt.Errorf("batch %d: %w", b.index+1, err))
 				log.Error("concept extraction batch failed", "batch", b.index+1, "error", err)
 				return
@@ -218,11 +245,17 @@ func ExtractConcepts(
 
 			var concepts []ExtractedConcept
 			if err := json.Unmarshal(payload, &concepts); err != nil {
+				if guard != nil {
+					guard.RecordError(err)
+				}
 				recordFailure(b.index, fmt.Errorf("batch %d parse: %w", b.index+1, err))
 				log.Error("concept extraction parse failed", "batch", b.index+1, "error", err)
 				return
 			}
 
+			if guard != nil {
+				guard.RecordSuccess()
+			}
 			results[b.index] = concepts
 			log.Info("batch concepts extracted", "batch", b.index+1, "count", len(concepts))
 		}(b)
@@ -266,21 +299,20 @@ func ExtractConcepts(
 	return allConcepts, nil
 }
 
-// filterNoisyConcepts removes concepts that are likely noise (LaTeX, registers, etc.).
+// filterNoisyConcepts removes concepts that are likely noise (LaTeX, registers, etc.)
+// and normalizes valid concept names for safe filesystem usage.
 func filterNoisyConcepts(concepts []ExtractedConcept) []ExtractedConcept {
 	var filtered []ExtractedConcept
 	for _, c := range concepts {
-		name := c.Name
-		// Skip very short names (likely abbreviations or noise)
-		if len(name) < 2 {
+		raw := strings.TrimSpace(c.Name)
+		// Reject dangerous/noise names before sanitization (SPEC-08 path/delimiter guards).
+		if strings.Contains(raw, "$") || strings.Contains(raw, "\\") ||
+			strings.Contains(raw, "/") || strings.Contains(raw, ".md") ||
+			strings.Contains(raw, "..") || strings.IndexByte(raw, 0) >= 0 {
 			continue
 		}
-		// Skip names that look like math notation
-		if strings.Contains(name, "$") || strings.Contains(name, "\\") {
-			continue
-		}
-		// Skip names that look like register names ($a0, $t1)
-		if strings.HasPrefix(name, "$") {
+		name := sanitizeConceptName(raw)
+		if len(name) < 2 || len(name) > pathsafe.MaxNameLen-3 {
 			continue
 		}
 		// Skip names that are just numbers
@@ -294,13 +326,40 @@ func filterNoisyConcepts(concepts []ExtractedConcept) []ExtractedConcept {
 		if isAllDigits {
 			continue
 		}
-		// Skip names that look like file paths
-		if strings.Contains(name, "/") || strings.Contains(name, ".md") {
-			continue
-		}
+		c.Name = name
 		filtered = append(filtered, c)
 	}
 	return filtered
+}
+
+// sanitizeConceptName normalizes a concept identifier so ASCII letters are
+// lowercased and whitespace or unsafe filename punctuation become single hyphens.
+func sanitizeConceptName(name string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(name))
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	prevHyphen := false
+	for _, r := range trimmed {
+		if r == '-' || unicode.IsSpace(r) || isConceptReplacePunct(r) {
+			if !prevHyphen {
+				b.WriteByte('-')
+				prevHyphen = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevHyphen = false
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func isConceptReplacePunct(r rune) bool {
+	switch r {
+	case ':', '：', '*', '?', '"', '<', '>', '|', ',', '，', ';', '；', '(', ')', '（', '）':
+		return true
+	default:
+		return false
+	}
 }
 
 // normalizeName canonicalizes a concept/alias name for matching: lowercase,

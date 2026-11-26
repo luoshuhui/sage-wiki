@@ -3,6 +3,7 @@ package compiler
 import (
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/xoai/sage-wiki/internal/log"
 )
@@ -29,7 +30,13 @@ func WalkSourceDir(srcDir string, fn func(absPath, relPath string, d os.DirEntry
 	}
 
 	return filepath.WalkDir(walkPath, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != walkPath && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		relPath, relErr := filepath.Rel(walkPath, path)

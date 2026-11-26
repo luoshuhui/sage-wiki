@@ -372,8 +372,10 @@ func TestDeferredEmbed_CancelDuringApply(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	applyCalls := 0
 	indexApplyHookForTest = func(idx int) {
-		if idx == 1 {
+		applyCalls++
+		if idx == 1 || applyCalls == 2 {
 			cancel()
 		}
 	}

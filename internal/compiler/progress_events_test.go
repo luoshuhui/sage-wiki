@@ -115,3 +115,26 @@ func TestCompileUsesInjectedProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestProgress_SnapshotAndEndPhaseReset(t *testing.T) {
+	p := NewProgress()
+	p.StartPhase("Tier 1: Index + embed sources", 3)
+	p.ItemStart("book.pdf (20/100 chunks)")
+
+	snap := p.Snapshot()
+	if snap.Phase != "Tier 1: Index + embed sources" || snap.Item != "book.pdf (20/100 chunks)" || snap.Total != 3 {
+		t.Fatalf("unexpected active snapshot: %+v", snap)
+	}
+
+	p.ItemDone("book.pdf", "100 chunks")
+	snap = p.Snapshot()
+	if snap.Done != 1 {
+		t.Fatalf("snapshot done = %d, want 1", snap.Done)
+	}
+
+	p.EndPhase()
+	snap = p.Snapshot()
+	if snap.Phase != "" || snap.Item != "" {
+		t.Fatalf("expected cleared phase and item after EndPhase, got %+v", snap)
+	}
+}

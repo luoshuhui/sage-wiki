@@ -2,6 +2,10 @@ package compiler
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +15,7 @@ import (
 	"github.com/xoai/sage-wiki/internal/config"
 	"github.com/xoai/sage-wiki/internal/embed"
 	"github.com/xoai/sage-wiki/internal/extract"
+	"github.com/xoai/sage-wiki/internal/fsutil"
 	"github.com/xoai/sage-wiki/internal/limits"
 	"github.com/xoai/sage-wiki/internal/llm"
 	"github.com/xoai/sage-wiki/internal/log"
@@ -106,7 +111,10 @@ type FullPipelineOpts struct {
 	JobID string
 	// Force carries SPEC-04 `--force`: the summary on-disk cache is bypassed so a
 	// deliberate recompile actually regenerates summaries (issue #219).
-	Force bool
+	Force             bool
+	StageCheckpoint   bool
+	OnStageCheckpoint func() error
+	ModelErrors       *ModelErrorGuard
 }
 
 // FullPipelineResult summarizes what the full pipeline produced.
@@ -199,19 +207,28 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		contextHash = kc.ContextDigest()
 	}
 
+	forceSum := opts.Force
+	if opts.StageCheckpoint && len(sources) == 1 && opts.ItemStore != nil {
+		if cur, gerr := opts.ItemStore.GetByPath(sources[0].Path); gerr == nil && cur != nil && cur.PassSummarized {
+			forceSum = false
+		}
+	}
+
 	summaries := Summarize(SummarizeOpts{
-		Temperature:     cfg.Compiler.CompileTemperature(),
-		Prompts:         opts.Prompts,
-		ForceRegenerate: opts.Force,
-		ContextHash:     contextHash,
+		Temperature:          cfg.Compiler.CompileTemperature(),
+		Prompts:              opts.Prompts,
+		ForceRegenerate:      forceSum,
+		ModelErrors:          opts.ModelErrors,
+		ContextHash:          contextHash,
 		Ctx:             opts.Ctx,
 		ProjectDir:      opts.ProjectDir,
 		OutputDir:       cfg.Output,
 		Sources:         sources,
 		Client:          client,
 		Model:           model,
-		MaxTokens:       maxTokens,
-		MaxParallel:     cfg.Compiler.MaxParallel,
+		MaxTokens:            maxTokens,
+		SummaryGroupMaxBytes: cfg.Compiler.SummaryGroupMaxBytes,
+		MaxParallel:          cfg.Compiler.MaxParallel,
 		UserTZ:          cfg.Compiler.UserTimeLocation(),
 		Language:        cfg.Language,
 		Backpressure:    opts.Backpressure,
@@ -283,9 +300,26 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 				opts.VecStore.Upsert(sr.SourcePath, vec)
 			}
 		}
+
+		if opts.StageCheckpoint && opts.ItemStore != nil {
+			if merr := opts.ItemStore.MarkPass(sr.SourcePath, "summarized"); merr != nil {
+				log.Warn("stage checkpoint: mark summarized failed", "path", sr.SourcePath, "error", merr)
+			}
+			if serr := setItemSummaryPath(opts.DB, sr.SourcePath, sr.SummaryPath); serr != nil {
+				log.Warn("stage checkpoint: set summary_path failed", "path", sr.SourcePath, "error", serr)
+			}
+			if opts.OnStageCheckpoint != nil {
+				if cerr := opts.OnStageCheckpoint(); cerr != nil {
+					log.Warn("stage checkpoint: save manifest failed", "path", sr.SourcePath, "error", cerr)
+				}
+			}
+		}
 	}
 
 	client.TeardownCache(sumCacheID)
+	if opts.ModelErrors != nil && opts.ModelErrors.Tripped() {
+		return result
+	}
 
 	// Budget guard: stop between passes when MaxCost is exceeded.
 	if budgetExceeded(opts.Tracker, opts.MaxCost) {
@@ -311,88 +345,137 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		extCacheID, _ = client.SetupCache("You are an expert knowledge organizer. Extract structured concepts from source summaries.", extractModel)
 	}
 	progress.StartPhase("Pass 2: Extract concepts", len(successfulSummaries))
-	concepts, err := ExtractConcepts(opts.Ctx, successfulSummaries, mf.Concepts, client, extractModel, cfg.Compiler.ExtractBatchSize, cfg.Compiler.ExtractMaxTokens, cfg.Compiler.MaxParallel, opts.Prompts, cfg.Compiler.CompileTemperature())
-	if err != nil {
-		var pfe *PartialFailureError
-		if errors.As(err, &pfe) {
-			// Partial failure (issue #166): count it and name the skipped
-			// documents, but keep going with the surviving concepts.
-			result.Errors++
-			progress.ItemError("concept extraction (partial)", err)
-		} else {
-			progress.ItemError("concept extraction", err)
-			result.Errors++
+	var concepts []ExtractedConcept
+	var err error
+	reusedConcepts := false
+	if opts.StageCheckpoint && len(successfulSummaries) == 1 && opts.ItemStore != nil {
+		srcPath := successfulSummaries[0].SourcePath
+		srcHash := sourceHashForPath(sources, srcPath)
+		if cur, gerr := opts.ItemStore.GetByPath(srcPath); gerr == nil && cur != nil && cur.PassExtracted {
+			if srcHash == "" {
+				srcHash = cur.Hash
+			}
+			if cached, ok := loadStageConcepts(opts.ProjectDir, srcPath, srcHash); ok {
+				concepts = cached
+				reusedConcepts = true
+			} else if existingList := conceptsForSource(mf, srcPath); len(existingList) > 0 {
+				concepts = existingList
+				reusedConcepts = true
+			}
+			if reusedConcepts {
+				for _, c := range concepts {
+					mf.AddConcept(c.Name, filepath.ToSlash(filepath.Join(cfg.Output, "concepts", c.Name+".md")), c.Sources, c.Aliases...)
+				}
+			}
+		}
+	}
+
+	if !reusedConcepts {
+		concepts, err = extractConceptsWithGuard(opts.Ctx, successfulSummaries, mf.Concepts, client, extractModel, cfg.Compiler.ExtractBatchSize, cfg.Compiler.ExtractMaxTokens, cfg.Compiler.MaxParallel, opts.Prompts, cfg.Compiler.CompileTemperature(), cfg.Language, opts.ModelErrors)
+		if err != nil {
+			var pfe *PartialFailureError
+			if errors.As(err, &pfe) {
+				// Partial failure (issue #166): count it and name the skipped
+				// documents, but keep going with the surviving concepts.
+				result.Errors++
+				progress.ItemError("concept extraction (partial)", err)
+			} else {
+				progress.ItemError("concept extraction", err)
+				result.Errors++
+				progress.EndPhase()
+				client.TeardownCache(extCacheID)
+				return result
+			}
+		}
+		if opts.ModelErrors != nil && opts.ModelErrors.Tripped() {
 			progress.EndPhase()
 			client.TeardownCache(extCacheID)
 			return result
 		}
-	}
 
-	// Budget guard: stop between passes when MaxCost is exceeded.
-	if budgetExceeded(opts.Tracker, opts.MaxCost) {
-		log.Info("MaxCost guard: stopping after extract pass")
-		progress.EndPhase()
-		result.BudgetExhausted = true
-		return result
-	}
+		// Budget guard: stop between passes when MaxCost is exceeded.
+		if budgetExceeded(opts.Tracker, opts.MaxCost) {
+			log.Info("MaxCost guard: stopping after extract pass")
+			progress.EndPhase()
+			result.BudgetExhausted = true
+			return result
+		}
 
-	// Embedding-based deduplication (if embedder available and strategy != "llm")
-	if opts.Embedder != nil && cfg.Compiler.DedupStrategy != "llm" {
-		dc := NewDedupCache(opts.Embedder, opts.VecStore, cfg.Compiler.DedupThreshold)
+		// Embedding-based deduplication (if embedder available and strategy != "llm")
+		if opts.Embedder != nil && cfg.Compiler.DedupStrategy != "llm" {
+			dc := NewDedupCache(opts.Embedder, opts.VecStore, cfg.Compiler.DedupThreshold)
 
-		// Seed with existing concepts (SPEC-04 D1: sorted — seed order must
-		// not depend on map iteration)
-		dc.Seed(sortedConceptNames(mf.Concepts))
+			// Seed with existing concepts (SPEC-04 D1: sorted — seed order must
+			// not depend on map iteration)
+			dc.Seed(sortedConceptNames(mf.Concepts))
 
-		// Check new concepts for duplicates
-		var dedupedConcepts []ExtractedConcept
-		merged := 0
+			// Check new concepts for duplicates
+			var dedupedConcepts []ExtractedConcept
+			merged := 0
+			for _, c := range concepts {
+				match, score, vec := dc.CheckDuplicate(c.Name)
+				if match != "" {
+					// WARN, not INFO (issue #164): an auto-merge deletes a concept
+					// as its own entity — that must be discoverable, not one INFO
+					// line inside thousands.
+					log.Warn("concept dedup: merging", "new", c.Name, "existing", match, "score", score)
+					// Merge sources into existing concept (deduplicate source list)
+					mergeConceptIntoManifest(mf, match, c)
+					merged++
+					continue
+				}
+				// Use pre-computed vec from CheckDuplicate to avoid double-embed
+				if vec != nil {
+					dc.AddWithVec(c.Name, vec)
+				} else {
+					dc.Add(c.Name)
+				}
+				dedupedConcepts = append(dedupedConcepts, c)
+			}
+
+			if merged > 0 {
+				log.Warn("concept dedup complete", "original", len(concepts), "merged", merged, "remaining", len(dedupedConcepts))
+			}
+			concepts = dedupedConcepts
+		}
+
+		// Evidence gate (#128): source-less concepts are suppressed entirely —
+		// no manifest entry, no article, no entity, no cites.
+		concepts, _ = filterLowEvidence(concepts, cfg.Compiler.MinConceptSourcesOrDefault())
+
+		// LLM curation pass (#167): when dedup_strategy is "llm", this REPLACES
+		// the embedding dedup above. Runs at the same seam on all three write
+		// paths. Failure is advisory: count it and proceed uncurated.
+		if curated, cerr := maybeCurateConcepts(orBackground(opts.Ctx), client, extractModel, opts.Prompts, concepts, mf, cfg); cerr != nil {
+			result.Errors++
+			log.Warn("concept curation failed — proceeding uncurated", "error", cerr)
+		} else {
+			concepts = curated
+		}
 		for _, c := range concepts {
-			match, score, vec := dc.CheckDuplicate(c.Name)
-			if match != "" {
-				// WARN, not INFO (issue #164): an auto-merge deletes a concept
-				// as its own entity — that must be discoverable, not one INFO
-				// line inside thousands.
-				log.Warn("concept dedup: merging", "new", c.Name, "existing", match, "score", score)
-				// Merge sources into existing concept (deduplicate source list)
-				mergeConceptIntoManifest(mf, match, c)
-				merged++
-				continue
-			}
-			// Use pre-computed vec from CheckDuplicate to avoid double-embed
-			if vec != nil {
-				dc.AddWithVec(c.Name, vec)
-			} else {
-				dc.Add(c.Name)
-			}
-			dedupedConcepts = append(dedupedConcepts, c)
+			mf.AddConcept(c.Name, filepath.ToSlash(filepath.Join(cfg.Output, "concepts", c.Name+".md")), c.Sources, c.Aliases...)
 		}
-
-		if merged > 0 {
-			log.Warn("concept dedup complete", "original", len(concepts), "merged", merged, "remaining", len(dedupedConcepts))
+		if opts.StageCheckpoint && len(successfulSummaries) == 1 && opts.ItemStore != nil && err == nil && (opts.Ctx == nil || opts.Ctx.Err() == nil) {
+			srcPath := successfulSummaries[0].SourcePath
+			srcHash := sourceHashForPath(sources, srcPath)
+			if len(concepts) > 0 {
+				if serr := saveStageConcepts(opts.ProjectDir, srcPath, srcHash, concepts); serr != nil {
+					log.Warn("stage checkpoint: save extracted concepts failed", "path", srcPath, "error", serr)
+				} else if merr := opts.ItemStore.MarkPass(srcPath, "extracted"); merr != nil {
+					log.Warn("stage checkpoint: mark extracted failed", "path", srcPath, "error", merr)
+				}
+			} else if len(conceptsForSource(mf, srcPath)) > 0 {
+				if merr := opts.ItemStore.MarkPass(srcPath, "extracted"); merr != nil {
+					log.Warn("stage checkpoint: mark extracted failed", "path", srcPath, "error", merr)
+				}
+			}
 		}
-		concepts = dedupedConcepts
 	}
 
-	// Evidence gate (#128): source-less concepts are suppressed entirely —
-	// no manifest entry, no article, no entity, no cites.
-	concepts, _ = filterLowEvidence(concepts, cfg.Compiler.MinConceptSourcesOrDefault())
-
-	// LLM curation pass (#167): when dedup_strategy is "llm", this REPLACES
-	// the embedding dedup above. Runs at the same seam on all three write
-	// paths. Failure is advisory: count it and proceed uncurated.
-	if curated, cerr := maybeCurateConcepts(orBackground(opts.Ctx), client, extractModel, opts.Prompts, concepts, mf, cfg); cerr != nil {
-		result.Errors++
-		log.Warn("concept curation failed — proceeding uncurated", "error", cerr)
-	} else {
-		concepts = curated
-	}
 	result.ConceptsExtracted = len(concepts)
-
 	var conceptNames []string
 	for _, c := range concepts {
 		conceptNames = append(conceptNames, c.Name)
-		mf.AddConcept(c.Name, filepath.ToSlash(filepath.Join(cfg.Output, "concepts", c.Name+".md")), c.Sources, c.Aliases...)
 	}
 	progress.ConceptsDiscovered(conceptNames)
 	progress.EndPhase()
@@ -505,6 +588,7 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		Backpressure:           opts.Backpressure,
 		AntiPatternPhrases:     cfg.Compiler.AntiPatternPhrasesOrDefault(),
 		AllConcepts:            manifestConceptRefs(mf.Concepts),
+		ModelErrors:            opts.ModelErrors,
 	}
 	articles := WriteArticles(writeOpts, concepts)
 
@@ -639,7 +723,100 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 	// returns above, and not if the run was cancelled — are the summarize-succeeded
 	// sources safe to mark extracted/written in the checkpoints. Callers gate their
 	// pass-marking on this so an interrupted/failed run stays resumable. P1-1.
-	result.Pass23Completed = (opts.Ctx == nil || opts.Ctx.Err() == nil) && !hadTripleTimeout
+	result.Pass23Completed = (opts.Ctx == nil || opts.Ctx.Err() == nil) && !hadTripleTimeout && (opts.ModelErrors == nil || !opts.ModelErrors.Tripped())
+	if result.Pass23Completed && opts.StageCheckpoint && len(sources) == 1 {
+		removeStageConcepts(opts.ProjectDir, sources[0].Path)
+	}
 
 	return result
+}
+
+type stageConceptsRecord struct {
+	SourceHash string             `json:"source_hash"`
+	Concepts   []ExtractedConcept `json:"concepts"`
+}
+
+func stageConceptsPath(projectDir, sourcePath string) string {
+	h := sha256.Sum256([]byte(sourcePath))
+	return filepath.Join(projectDir, ".sage", "stage-concepts", hex.EncodeToString(h[:8])+".json")
+}
+
+func sourceHashForPath(sources []SourceInfo, sourcePath string) string {
+	for _, s := range sources {
+		if s.Path == sourcePath {
+			return s.Hash
+		}
+	}
+	return ""
+}
+
+func saveStageConcepts(projectDir, sourcePath, sourceHash string, concepts []ExtractedConcept) error {
+	p := stageConceptsPath(projectDir, sourcePath)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	data, err := json.Marshal(stageConceptsRecord{SourceHash: sourceHash, Concepts: concepts})
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(p, data, 0o644)
+}
+
+func loadStageConcepts(projectDir, sourcePath, sourceHash string) ([]ExtractedConcept, bool) {
+	data, err := os.ReadFile(stageConceptsPath(projectDir, sourcePath))
+	if err != nil {
+		return nil, false
+	}
+	var rec stageConceptsRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return nil, false
+	}
+	if sourceHash != "" && rec.SourceHash != "" && rec.SourceHash != sourceHash {
+		return nil, false
+	}
+	if len(rec.Concepts) == 0 {
+		return nil, false
+	}
+	return rec.Concepts, true
+}
+
+func removeStageConcepts(projectDir, sourcePath string) {
+	if projectDir == "" || sourcePath == "" {
+		return
+	}
+	_ = os.Remove(stageConceptsPath(projectDir, sourcePath))
+}
+
+func setItemSummaryPath(db store.DBHandle, sourcePath, summaryPath string) error {
+	if db == nil || summaryPath == "" {
+		return nil
+	}
+	return db.WriteTx(func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			"UPDATE compile_items SET summary_path = ?, updated_at = ? WHERE source_path = ?",
+			summaryPath, config.NowUTC().UTC().Format("2006-01-02 15:04:05"), sourcePath,
+		)
+		return err
+	})
+}
+
+func conceptsForSource(mf *manifest.Manifest, sourcePath string) []ExtractedConcept {
+	if mf == nil {
+		return nil
+	}
+	var out []ExtractedConcept
+	for _, name := range sortedConceptNames(mf.Concepts) {
+		c := mf.Concepts[name]
+		for _, s := range c.Sources {
+			if s == sourcePath {
+				out = append(out, ExtractedConcept{
+					Name:    name,
+					Aliases: c.Aliases,
+					Sources: c.Sources,
+				})
+				break
+			}
+		}
+	}
+	return out
 }

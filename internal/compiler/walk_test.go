@@ -340,3 +340,75 @@ func TestAddRecursive_WatchesResolvedDirectory(t *testing.T) {
 		t.Errorf("resolved subpath %q not in watch list: %v", filepath.Join(resolved, "sub"), watched)
 	}
 }
+
+func TestWalkSourceDir_SkipsHiddenSubdirectories(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, ".cache"), 0755)
+	os.MkdirAll(filepath.Join(dir, ".git"), 0755)
+	os.MkdirAll(filepath.Join(dir, "sub"), 0755)
+	os.WriteFile(filepath.Join(dir, ".cache", "cached.txt"), []byte("cached"), 0644)
+	os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("git"), 0644)
+	os.WriteFile(filepath.Join(dir, "sub", "b.md"), []byte("b"), 0644)
+
+	var relPaths []string
+	err := WalkSourceDir(dir, func(absPath, relPath string, d os.DirEntry) error {
+		relPaths = append(relPaths, relPath)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(relPaths) != 1 || relPaths[0] != filepath.Join("sub", "b.md") {
+		t.Fatalf("expected only [sub/b.md], got %v", relPaths)
+	}
+
+	// Explicit hidden source root itself must still be walked.
+	hiddenRoot := filepath.Join(t.TempDir(), ".hidden-root")
+	os.MkdirAll(filepath.Join(hiddenRoot, ".nested"), 0755)
+	os.WriteFile(filepath.Join(hiddenRoot, "keep.md"), []byte("keep"), 0644)
+	os.WriteFile(filepath.Join(hiddenRoot, ".nested", "skip.md"), []byte("skip"), 0644)
+
+	var rootFiles []string
+	if err := WalkSourceDir(hiddenRoot, func(absPath, relPath string, d os.DirEntry) error {
+		rootFiles = append(rootFiles, relPath)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rootFiles) != 1 || rootFiles[0] != "keep.md" {
+		t.Fatalf("expected only [keep.md] from hidden root, got %v", rootFiles)
+	}
+}
+
+func TestAddRecursive_SkipsHiddenSubdirectories(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, ".cache"), 0755)
+	os.MkdirAll(filepath.Join(dir, "sub"), 0755)
+
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Skipf("fsnotify not available: %v", err)
+	}
+	defer w.Close()
+
+	if err := addRecursive(w, dir); err != nil {
+		t.Fatalf("addRecursive: %v", err)
+	}
+
+	resolvedDir, _ := filepath.EvalSymlinks(dir)
+	hiddenPath := filepath.Join(resolvedDir, ".cache")
+	subPath := filepath.Join(resolvedDir, "sub")
+
+	var foundSub bool
+	for _, p := range w.WatchList() {
+		if p == hiddenPath {
+			t.Errorf("hidden subdir %q must not be watched", hiddenPath)
+		}
+		if p == subPath {
+			foundSub = true
+		}
+	}
+	if !foundSub {
+		t.Errorf("expected %q to be watched, got %v", subPath, w.WatchList())
+	}
+}

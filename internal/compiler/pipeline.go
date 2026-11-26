@@ -276,6 +276,9 @@ type compileRun struct {
 	toProcess          []SourceInfo
 	pipelineIncomplete bool
 	budgetExhausted    bool
+	modelAbortErr      error
+	modelGuard         *ModelErrorGuard
+	lastEmbedFailed    bool
 	compileID          string
 	// SPEC-07 event state: startedEmitted keeps CompileStarted/Finished
 	// paired; skippedEmitted guards the skip-event site (populated once).
@@ -492,6 +495,9 @@ func Compile(projectDir string, opts CompileOpts) (result *CompileResult, err er
 	runTiers(projectDir, run)
 	if run.budgetExhausted {
 		return run.result, ErrBudgetExceeded
+	}
+	if run.modelAbortErr != nil {
+		return run.result, run.modelAbortErr
 	}
 
 	// SPEC-04: persist compile keys for every doc completed this run — the
@@ -1046,7 +1052,6 @@ func providerConcurrency(cfg *config.Config) int {
 func runTiers(projectDir string, run *compileRun) {
 	defer metrics.LogSnapshot() // phase-end snapshot (P2-2)
 	cfg := run.cfg
-	opts := &run.opts
 
 	// Queue lifecycle (P2-3): the CLI is an in-process worker of one. It
 	// requeues crashed leases, resets dead letters under --fresh, then
@@ -1078,175 +1083,9 @@ func runTiers(projectDir string, run *compileRun) {
 		}
 	}
 
-	// Tier 0: FTS5 index only (no LLM, ~5ms/doc)
-	tier0Claimed, claimErr0 := run.itemStore.Claim(0, cliToken, cliLeaseTTL, claimDrainLimit)
-	if claimErr0 != nil {
-		log.Error("queue claim failed — tier 0 sources not processed this run", "error", claimErr0)
-		run.result.Errors++
-	}
-	var indexed int
-	if len(tier0Claimed) > 0 {
-		run.progress.StartPhase("Tier 0: Index sources", len(tier0Claimed))
-		stopHB := startItemHeartbeat(run.itemStore, cliToken, tier0Claimed, cliHeartbeatInterval, cliLeaseTTL)
-		func() {
-			defer stopHB()
-			indexed = indexRawSources(projectDir, tier0Claimed, run.memStore, run.itemStore, run.exOpts...)
-		}()
-		errored0 := erroredSinceClaim(run.itemStore, tier0Claimed)
-		releaseClaimed(run.itemStore, cliToken, tier0Claimed, errored0, wc.MaxAttempts)
-		for _, item := range tier0Claimed {
-			if !errored0[item.SourcePath] {
-				run.emitDocFinished(projectDir, item.SourcePath, 0)
-			}
-		}
-		run.result.TierIndexed = indexed
-		log.Info("tier 0 indexing complete", "indexed", indexed)
-		run.progress.EndPhase()
-	}
-
-	// Tier 1: FTS5 + vector embed (~200ms/doc)
-	tier1Claimed, claimErr1 := run.itemStore.Claim(1, cliToken, cliLeaseTTL, claimDrainLimit)
-	if claimErr1 != nil {
-		log.Error("queue claim failed — tier 1 sources not processed this run", "error", claimErr1)
-		run.result.Errors++
-	}
-	var embedded int
-	if len(tier1Claimed) > 0 {
-		run.progress.StartPhase("Tier 1: Index + embed sources", len(tier1Claimed))
-		stopHB := startItemHeartbeat(run.itemStore, cliToken, tier1Claimed, cliHeartbeatInterval, cliLeaseTTL)
-		func() {
-			defer stopHB()
-			indexed, embedded = indexAndEmbedSources(run.opts.Ctx, projectDir, tier1Claimed, run.memStore, run.vecStore, run.embedder, run.itemStore, run.bp, run.chunkStore, cfg.Search.ChunkSizeOrDefault(), cfg.Search.ChunkOverlapOrDefault(), run.db, run.exOpts...)
-		}()
-		errored1 := erroredSinceClaim(run.itemStore, tier1Claimed)
-		releaseClaimed(run.itemStore, cliToken, tier1Claimed, errored1, wc.MaxAttempts)
-		for _, item := range tier1Claimed {
-			if !errored1[item.SourcePath] {
-				run.emitDocFinished(projectDir, item.SourcePath, 1)
-			}
-		}
-		run.result.TierIndexed += indexed
-		run.result.TierEmbedded = embedded
-		log.Info("tier 1 indexing complete", "indexed", indexed, "embedded", embedded)
-		run.progress.EndPhase()
-	}
-
-	// Tier 3: Full LLM pipeline (Pass 1 → 2 → 3) — only for Tier 3 sources
-	tier3Claimed, claimErr3 := run.itemStore.Claim(3, cliToken, cliLeaseTTL, claimDrainLimit)
-	if claimErr3 != nil {
-		log.Error("queue claim failed — tier 3 sources not processed this run", "error", claimErr3)
-		run.result.Errors++
-	}
-	tier3Set := make(map[string]bool)
-	for _, item := range tier3Claimed {
-		tier3Set[item.SourcePath] = true
-	}
-	for _, s := range allSources {
-		if tier3Set[s.Path] {
-			run.toProcess = append(run.toProcess, s)
-		}
-	}
-	// MaxDocs guard (pkg/engine CompileRequest): deterministic truncation —
-	// toProcess is in diff order, so the first N are taken.
-	if opts.MaxDocs > 0 && len(run.toProcess) > opts.MaxDocs {
-		log.Info("MaxDocs guard: truncating compile set", "total", len(run.toProcess), "max", opts.MaxDocs)
-		run.toProcess = run.toProcess[:opts.MaxDocs]
-	}
-
-	// pipelineIncomplete is set when a tiered pipeline run does not complete Pass
-	// 2/3 (cancelled or a total-extraction failure). Such a run persists NO new
-	// compile state: the compile_items MarkPass advances are skipped below and the
-	// manifest Save at the end of Compile is skipped, discarding this run's
-	// in-memory manifest mutations (AddSource / MarkCompiled / AddConcept). The next
-	// compile's Diff then re-includes these sources and reprocesses them cleanly.
-	errored3 := make(map[string]bool, len(tier3Claimed))
-	if len(run.toProcess) > 0 {
-		cacheEnabled := cfg.Compiler.PromptCacheEnabled() && !opts.NoCache
-		if cacheEnabled && cfg.API.Auth == "subscription" && cfg.API.Provider == "gemini" {
-			cacheEnabled = false
-			log.Info("prompt caching unavailable with Gemini subscription auth")
-			fmt.Fprintln(os.Stderr, "Prompt caching unavailable with Gemini subscription auth.")
-		}
-		var pipelineResult *FullPipelineResult
-		stopHB := startItemHeartbeat(run.itemStore, cliToken, tier3Claimed, cliHeartbeatInterval, cliLeaseTTL)
-		func() {
-			defer stopHB()
-			pipelineResult = runFullPipeline(run.toProcess, FullPipelineOpts{
-				Ctx:          opts.Ctx,
-				ProjectDir:   projectDir,
-				Config:       cfg,
-				Client:       run.client,
-				Manifest:     run.mf,
-				DB:           run.db,
-				MemStore:     run.memStore,
-				VecStore:     run.vecStore,
-				ChunkStore:   run.chunkStore,
-				OntStore:     run.pipelineOntStore,
-				TrustStore:   run.trustStore,
-				Embedder:     run.embedder,
-				Backpressure: run.bp,
-				MaxCost:      opts.MaxCost,
-				Tracker:      run.tracker,
-				ItemStore:    run.itemStore,
-				CacheEnabled: cacheEnabled,
-				Progress:     run.progress,
-				Sink:         opts.Sink,
-				Budgets:      run.docBudgets,
-				JobID:        opts.JobID,
-				Prompts:      opts.Prompts,
-				// SPEC-04 --force: the deliberately-recompiled docs must not have
-				// their summaries served from the on-disk cache (issue #219).
-				Force: opts.Force,
-			})
-		}()
-		run.result.Summarized = pipelineResult.Summarized
-		run.result.ConceptsExtracted = pipelineResult.ConceptsExtracted
-		run.result.ArticlesWritten = pipelineResult.ArticlesWritten
-		run.result.Errors += pipelineResult.Errors
-		run.result.EmbedErrors = pipelineResult.EmbedErrors
-		run.result.TierCompiled = len(run.toProcess)
-
-		// When Pass 2/3 did not complete (cancel or total-extraction failure), this
-		// run is incomplete: mark nothing and (below) skip the manifest Save, so no
-		// new compile state is persisted. Advancing even the "summarized" flag or
-		// saving the manifest would record half-done work — the earlier surgical
-		// rollback (RemoveSource on just the sources) left the run's concepts
-		// orphaned, since RemoveSource deletes Sources only. P1-1 / C1.
-		run.pipelineIncomplete = !pipelineResult.Pass23Completed
-		if pipelineResult.BudgetExhausted {
-			run.budgetExhausted = true
-		}
-		succeeded := make(map[string]bool)
-		for _, p := range pipelineResult.SucceededSources {
-			succeeded[p] = true
-		}
-		if !run.pipelineIncomplete {
-			// Pass 2/3 completed — advance all three pass flags for the sources that
-			// summarized successfully so ListPending treats them as fully compiled.
-			for _, s := range run.toProcess {
-				if succeeded[s.Path] {
-					for _, pass := range []string{"summarized", "extracted", "written"} {
-						if err := run.itemStore.MarkPass(s.Path, pass); err != nil {
-							log.Warn("mark pass failed", "path", s.Path, "pass", pass, "error", err)
-						}
-					}
-					run.emitDocFinished(projectDir, s.Path, 3)
-				}
-			}
-		}
-		// Only PROCESSED items can fail. Items claimed but absent from the
-		// diff (e.g. auto-promoted sources, hash unchanged) are released
-		// without budget burn below — charging them would dead-letter
-		// healthy sources the CLI never compiles (independent-review CRITICAL).
-		for _, s := range run.toProcess {
-			if run.pipelineIncomplete || !succeeded[s.Path] {
-				errored3[s.Path] = true
-			}
-		}
-	}
-	// Settle every tier-3 lease, processed or not — even when toProcess was
-	// empty, or the claims would sit leased until expiry every run.
-	releaseClaimed(run.itemStore, cliToken, tier3Claimed, errored3, wc.MaxAttempts)
+	// Every compile run drains documents serially one-by-one (Tier 0 -> Tier 1 -> Tier 3)
+	// with per-stage persistence and consecutive model-error protection.
+	runTiersSerial(projectDir, run, cliToken, wc, allSources)
 
 	// Check promotions/demotions
 	if cfg.Compiler.AutoPromoteEnabled() {
@@ -1702,7 +1541,7 @@ func resumeBatch(
 		client.SetPass("extract")
 		extCacheID, _ := client.SetupCache("You are an expert knowledge organizer. Extract structured concepts from source summaries.", model)
 		progress.StartPhase("Pass 2: Extract concepts", len(successfulSummaries))
-		concepts, err := ExtractConcepts(opts.Ctx, successfulSummaries, mf.Concepts, client, model, cfg.Compiler.ExtractBatchSize, cfg.Compiler.ExtractMaxTokens, cfg.Compiler.MaxParallel, opts.Prompts, cfg.Compiler.CompileTemperature())
+		concepts, err := ExtractConcepts(opts.Ctx, successfulSummaries, mf.Concepts, client, model, cfg.Compiler.ExtractBatchSize, cfg.Compiler.ExtractMaxTokens, cfg.Compiler.MaxParallel, opts.Prompts, cfg.Compiler.CompileTemperature(), cfg.Language)
 		var pfe *PartialFailureError
 		switch {
 		case err == nil:

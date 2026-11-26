@@ -335,11 +335,17 @@ func (e *APIEmbedder) embedOpenAI(text string) ([]float32, error) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+e.apiKey)
 
+	start := time.Now()
+	log.Debug("embed request start", "provider", e.provider, "model", e.model, "chars", len([]rune(text)))
+
 	resp, err := e.client.Do(req)
 	if err != nil {
+		log.Debug("embed request failed", "provider", e.provider, "model", e.model, "duration", time.Since(start).Round(time.Millisecond), "error", err)
 		return nil, fmt.Errorf("embed: request failed: %w", err)
 	}
 	defer resp.Body.Close()
+
+	log.Debug("embed request done", "provider", e.provider, "model", e.model, "status", resp.StatusCode, "duration", time.Since(start).Round(time.Millisecond))
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
@@ -394,11 +400,17 @@ func (e *APIEmbedder) embedGemini(text string) ([]float32, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	start := time.Now()
+	log.Debug("embed request start", "provider", e.provider, "model", e.model, "chars", len([]rune(text)))
+
 	resp, err := e.client.Do(req)
 	if err != nil {
+		log.Debug("embed request failed", "provider", e.provider, "model", e.model, "duration", time.Since(start).Round(time.Millisecond), "error", err)
 		return nil, fmt.Errorf("embed: request failed: %w", err)
 	}
 	defer resp.Body.Close()
+
+	log.Debug("embed request done", "provider", e.provider, "model", e.model, "status", resp.StatusCode, "duration", time.Since(start).Round(time.Millisecond))
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)

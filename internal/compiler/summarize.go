@@ -3,6 +3,7 @@ package compiler
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xoai/sage-wiki/internal/extract"
 	"github.com/xoai/sage-wiki/internal/fsutil"
@@ -40,9 +42,10 @@ type SummarizeOpts struct {
 	OutputDir    string
 	Sources      []SourceInfo
 	Client       *llm.Client
-	Model        string
-	MaxTokens    int
-	MaxParallel  int
+	Model                string
+	MaxTokens            int
+	SummaryGroupMaxBytes int
+	MaxParallel          int
 	UserTZ       *time.Location
 	Language     string
 	Backpressure *BackpressureController // optional; if nil, uses fixed semaphore
@@ -66,6 +69,7 @@ type SummarizeOpts struct {
 	// prompts/*.md the summary would be served from cache and stay
 	// byte-identical (issue #219).
 	ForceRegenerate bool
+	ModelErrors     *ModelErrorGuard
 
 	// ContextHash is the tier-3 compile context digest (compilekey
 	// ContextDigest). When non-empty, summary reuse additionally requires
@@ -115,7 +119,7 @@ func Summarize(opts SummarizeOpts) []SummaryResult {
 			}
 		}
 
-		if stopped.Load() {
+		if stopped.Load() || (opts.ModelErrors != nil && opts.ModelErrors.Tripped()) {
 			results[i] = SummaryResult{SourcePath: src.Path, Error: fmt.Errorf("skipped: circuit breaker triggered")}
 			continue
 		}
@@ -151,7 +155,7 @@ func Summarize(opts SummarizeOpts) []SummaryResult {
 				unitCtx, cancelUnit = budget.UnitContext(opts.Ctx)
 			}
 			start := time.Now()
-			result := summarizeOne(unitCtx, opts.ProjectDir, opts.OutputDir, info, opts.Client, opts.Model, opts.MaxTokens, opts.UserTZ, opts.Language, opts.SummaryNaming, opts.SourceRoots, opts.Prompts, opts.Temperature, opts.ForceRegenerate, opts.ContextHash, opts.ExtractOpts...)
+			result := summarizeOne(unitCtx, opts.ProjectDir, opts.OutputDir, info, opts.Client, opts.Model, opts.MaxTokens, opts.UserTZ, opts.Language, opts.SummaryNaming, opts.SourceRoots, opts.Prompts, opts.Temperature, opts.ForceRegenerate, opts.ContextHash, opts.SummaryGroupMaxBytes, opts.ExtractOpts...)
 			if budget != nil {
 				budgetTimedOut := budget.finishUnit(unitCtx, time.Since(start), result.Error)
 				cancelUnit()
@@ -169,6 +173,11 @@ func Summarize(opts SummarizeOpts) []SummaryResult {
 					log.Warn("rate limited, backing off", "delay", delay, "new_limit", opts.Backpressure.CurrentLimit())
 					time.Sleep(delay)
 				}
+				if !result.Cancelled && !errors.Is(result.Error, context.Canceled) && opts.ModelErrors != nil {
+					if opts.ModelErrors.RecordError(result.Error) {
+						stopped.Store(true)
+					}
+				}
 				errCount := consecutiveErrors.Add(1)
 				log.Error("summarize failed", "progress", fmt.Sprintf("%d/%d", n, total), "source", info.Path, "error", result.Error)
 				if errCount >= 5 {
@@ -178,6 +187,9 @@ func Summarize(opts SummarizeOpts) []SummaryResult {
 			} else {
 				if opts.Backpressure != nil {
 					opts.Backpressure.OnSuccess()
+				}
+				if opts.ModelErrors != nil {
+					opts.ModelErrors.RecordSuccess()
 				}
 				consecutiveErrors.Store(0)
 				log.Info("summarized", "progress", fmt.Sprintf("%d/%d", n, total), "source", info.Path)
@@ -205,6 +217,7 @@ func summarizeOne(
 	temp *float64,
 	regenerate bool,
 	contextHash string,
+	maxGroupBytes int,
 	extractOpts ...extract.ExtractOpts,
 ) SummaryResult {
 	result := SummaryResult{SourcePath: info.Path}
@@ -303,7 +316,7 @@ func summarizeOne(
 		templateName = "summarize_article" // fallback for unknown types
 	}
 
-	if content.ChunkCount <= 1 {
+	if content.ChunkCount <= 1 && (maxGroupBytes <= 0 || len(content.Text) <= maxGroupBytes) {
 		// Single-chunk summarization
 		prompt, err := renderPrompt(pr, templateName, prompts.SummarizeData{
 			SourcePath: info.Path,
@@ -331,14 +344,18 @@ func summarizeOne(
 		summaryText = resp.Content
 	} else {
 		// Multi-chunk: summarize each chunk, then synthesize hierarchically
-		chunkSummaries, err := summarizeChunks(ctx, content.Chunks, info, templateName, content.Type, client, model, maxTokens, language, pr, temp)
+		chunks := content.Chunks
+		if len(chunks) == 0 {
+			chunks = []extract.Chunk{{Index: 0, Text: content.Text}}
+		}
+		chunkSummaries, err := summarizeChunks(ctx, chunks, info, templateName, content.Type, client, model, maxTokens, maxGroupBytes, language, pr, temp)
 		if err != nil {
 			result.Error = err
 			return result
 		}
 
 		// Hierarchical synthesis: reduce in groups until we have a single summary
-		summaryText, err = synthesizeHierarchical(ctx, chunkSummaries, info.Path, client, model, maxTokens, language, temp)
+		summaryText, err = synthesizeHierarchical(ctx, chunkSummaries, info.Path, client, model, maxTokens, maxGroupBytes, language, temp)
 		if err != nil {
 			result.Error = err
 			return result
@@ -466,13 +483,14 @@ func summarizeChunks(
 	client *llm.Client,
 	model string,
 	maxTokens int,
+	maxGroupBytes int,
 	language string,
 	pr *prompts.Registry,
 	temp *float64,
 ) ([]string, error) {
-	// Group chunks if per-chunk budget is too low
-	groups := groupChunks(chunks, maxTokens)
-	log.Debug("chunk grouping", "source", info.Path, "chunks", len(chunks), "groups", len(groups), "max_tokens", maxTokens)
+	// Group chunks if per-chunk budget is too low or byte cap is exceeded
+	groups := groupChunksWithMaxBytes(chunks, maxTokens, maxGroupBytes)
+	log.Debug("chunk grouping", "source", info.Path, "chunks", len(chunks), "groups", len(groups), "max_tokens", maxTokens, "max_group_bytes", maxGroupBytes)
 	if len(groups) == 0 {
 		return nil, fmt.Errorf("summarize: no chunk groups for %q", info.Path)
 	}
@@ -564,25 +582,104 @@ func groupChunks(chunks []extract.Chunk, maxTokens int) [][]extract.Chunk {
 	return groups
 }
 
+func chunkByteSize(c extract.Chunk) int {
+	return len(c.Heading) + len(c.Text) + 16
+}
+
+func splitChunkByBytes(c extract.Chunk, maxBytes int) []extract.Chunk {
+	if maxBytes <= 0 || chunkByteSize(c) <= maxBytes {
+		return []extract.Chunk{c}
+	}
+	budget := maxBytes - len(c.Heading) - 16
+	if budget < 64 {
+		budget = maxBytes - 16
+		if budget < 16 {
+			budget = maxBytes
+		}
+	}
+	var parts []extract.Chunk
+	text := c.Text
+	for len(text) > 0 {
+		if len(text) <= budget {
+			parts = append(parts, extract.Chunk{Index: c.Index, Heading: c.Heading, Text: text})
+			break
+		}
+		cut := budget
+		if nl := strings.LastIndexByte(text[:cut], '\n'); nl > budget/2 {
+			cut = nl + 1
+		} else {
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+			if cut == 0 {
+				_, size := utf8.DecodeRuneInString(text)
+				cut = size
+			}
+		}
+		parts = append(parts, extract.Chunk{Index: c.Index, Heading: c.Heading, Text: text[:cut]})
+		text = text[cut:]
+	}
+	return parts
+}
+
+func groupChunksWithMaxBytes(chunks []extract.Chunk, maxTokens, maxGroupBytes int) [][]extract.Chunk {
+	if maxGroupBytes <= 0 {
+		return groupChunks(chunks, maxTokens)
+	}
+	var expanded []extract.Chunk
+	for _, c := range chunks {
+		expanded = append(expanded, splitChunkByBytes(c, maxGroupBytes)...)
+	}
+	baseGroups := groupChunks(expanded, maxTokens)
+	var result [][]extract.Chunk
+	for _, g := range baseGroups {
+		var cur []extract.Chunk
+		curBytes := 0
+		for _, c := range g {
+			cb := chunkByteSize(c)
+			if len(cur) > 0 && curBytes+cb > maxGroupBytes {
+				result = append(result, cur)
+				cur = nil
+				curBytes = 0
+			}
+			cur = append(cur, c)
+			curBytes += cb
+		}
+		if len(cur) > 0 {
+			result = append(result, cur)
+		}
+	}
+	return result
+}
+
 // synthesizeHierarchical reduces summaries in tiers of synthesisGroupSize
 // until a single final summary remains.
-func synthesizeHierarchical(ctx context.Context, summaries []string, sourcePath string, client *llm.Client, model string, maxTokens int, language string, temp *float64) (string, error) {
+func synthesizeHierarchical(ctx context.Context, summaries []string, sourcePath string, client *llm.Client, model string, maxTokens, maxGroupBytes int, language string, temp *float64) (string, error) {
 	if len(summaries) == 0 {
 		return "", fmt.Errorf("synthesize: no summaries to combine for %q", sourcePath)
 	}
 	tier := 0
 	for len(summaries) > 1 {
 		tier++
-		nextGroups := (len(summaries) + synthesisGroupSize - 1) / synthesisGroupSize
-		log.Debug("synthesis tier", "source", sourcePath, "tier", tier, "input_summaries", len(summaries), "output_groups", nextGroups)
+		log.Debug("synthesis tier", "source", sourcePath, "tier", tier, "input_summaries", len(summaries))
 		var nextLevel []string
 
-		for i := 0; i < len(summaries); i += synthesisGroupSize {
-			end := i + synthesisGroupSize
-			if end > len(summaries) {
-				end = len(summaries)
+		for i := 0; i < len(summaries); {
+			end := i
+			batchBytes := 0
+			for end < len(summaries) && end-i < synthesisGroupSize {
+				add := len(summaries[end]) + 8
+				if maxGroupBytes > 0 && end-i >= 2 && batchBytes+add > maxGroupBytes {
+					break
+				}
+				batchBytes += add
+				end++
+			}
+			if end == i {
+				end = i + 1
 			}
 			group := summaries[i:end]
+			i = end
 
 			if len(group) == 1 {
 				nextLevel = append(nextLevel, group[0])

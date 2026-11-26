@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -33,7 +34,7 @@ func ResolveWorkerConfig(wc config.WorkerConfig) workerSettings {
 		LeaseTTL:          120 * time.Second,
 		HeartbeatInterval: 30 * time.Second,
 		MaxAttempts:       5,
-		ClaimLimit:        16,
+		ClaimLimit:        1,
 	}
 	if wc.PollIntervalSeconds > 0 {
 		s.PollInterval = time.Duration(wc.PollIntervalSeconds) * time.Second
@@ -72,13 +73,15 @@ type WorkerDeps struct {
 // NewWorkerForServe builds a Worker for serve-mode wiring (T8): resolves
 // the raw config block, pulls the queue store from the shared backend.
 func NewWorkerForServe(projectDir string, backend store.Backend, coord *CompileCoordinator, progress *Progress, wc config.WorkerConfig) *Worker {
+	resolved := ResolveWorkerConfig(wc)
+	resolved.ClaimLimit = 1
 	return NewWorker(WorkerDeps{
 		ProjectDir: projectDir,
 		Items:      backend.CompileItems(),
 		Backend:    backend,
 		Coord:      coord,
 		Progress:   progress,
-		Config:     ResolveWorkerConfig(wc),
+		Config:     resolved,
 	})
 }
 
@@ -89,6 +92,7 @@ type Worker struct {
 	token      string
 	hooks      passHooks
 	failStreak int // consecutive all-failed cycles (hibernation backoff)
+	modelGuard *ModelErrorGuard
 
 	// SPEC-07: the workspace event sink, installed post-construction by
 	// the serve wiring (Deps.SetEventSink) — the worker is built in
@@ -131,6 +135,9 @@ func (w *Worker) Run(ctx context.Context) error {
 		worked, err := w.cycle(ctx)
 		if err != nil {
 			log.Error("worker cycle failed", "error", err)
+			if errors.Is(err, ErrModelErrorThreshold) {
+				return err
+			}
 		}
 		if worked {
 			continue // drain: loop immediately while items flow (spec C3 step 9)

@@ -26,8 +26,8 @@ func TestResolveWorkerConfig_Defaults(t *testing.T) {
 	if s.MaxAttempts != 5 {
 		t.Errorf("MaxAttempts = %d, want 5", s.MaxAttempts)
 	}
-	if s.ClaimLimit != 16 {
-		t.Errorf("ClaimLimit = %d, want 16", s.ClaimLimit)
+	if s.ClaimLimit != 1 {
+		t.Errorf("ClaimLimit = %d, want 1", s.ClaimLimit)
 	}
 }
 

@@ -265,6 +265,8 @@ func (p *Progress) EndPhase() {
 
 	p.mu.Lock()
 	phase, done, total, errs := p.phase, p.done, p.total, p.errors
+	p.phase = ""
+	p.current = ""
 	p.mu.Unlock()
 
 	p.emit(ProgressEvent{Type: "done", Phase: phase, Done: done, Total: total, Errors: errs})
@@ -275,6 +277,19 @@ func (p *Progress) EndPhase() {
 			fmt.Fprintf(os.Stderr, " (%d errors)", errs)
 		}
 		fmt.Fprintln(os.Stderr)
+	}
+}
+
+// Snapshot returns the current active phase and item progress.
+func (p *Progress) Snapshot() ProgressEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return ProgressEvent{
+		Phase:  p.phase,
+		Item:   p.current,
+		Done:   p.done,
+		Total:  p.total,
+		Errors: p.errors,
 	}
 }
 

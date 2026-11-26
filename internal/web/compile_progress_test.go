@@ -16,6 +16,11 @@ import (
 
 func TestCompileStatusEndpoint(t *testing.T) {
 	srv := setupTestProject(t)
+	progress := compiler.NewProgress()
+	progress.StartPhase("Tier 1: Index + embed sources", 4)
+	progress.ItemStart("book.pdf (20/80 chunks)")
+	defer progress.EndPhase()
+	srv.progress = progress
 
 	items := srv.backend.CompileItems()
 	items.Upsert(store.CompileItem{SourcePath: "a.md", Hash: "h", Tier: 1, PassIndexed: true, PassEmbedded: true})
@@ -38,6 +43,9 @@ func TestCompileStatusEndpoint(t *testing.T) {
 		Done        int    `json:"done"`
 		Failed      int    `json:"failed"`
 		ActiveOwner string `json:"active_owner"`
+		Phase       string `json:"phase"`
+		CurrentItem string `json:"current_item"`
+		PhaseTotal  int    `json:"phase_total"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -47,6 +55,9 @@ func TestCompileStatusEndpoint(t *testing.T) {
 	}
 	if body.ActiveOwner != "worker-1" {
 		t.Errorf("active_owner = %q, want worker-1", body.ActiveOwner)
+	}
+	if body.Phase != "Tier 1: Index + embed sources" || body.CurrentItem != "book.pdf (20/80 chunks)" || body.PhaseTotal != 4 {
+		t.Errorf("progress snapshot mismatch: %+v", body)
 	}
 }
 

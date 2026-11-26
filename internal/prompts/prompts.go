@@ -191,6 +191,16 @@ func LanguageInstruction(language string) string {
 	return fmt.Sprintf("\n\nIMPORTANT: Write your entire response in %s — including any title and all section headings. Keep the following in their original form: code, identifiers, file paths, URLs, established proper nouns (product, library, and API names), and the exact text inside every [[...]] wikilink (a wikilink target is a file identifier — never translate it).", language)
 }
 
+// ConceptNameLanguageInstruction returns the directive appended to the
+// concept-extraction prompt when language is set so generated concept
+// filenames use the configured language while keeping valid JSON output.
+func ConceptNameLanguageInstruction(language string) string {
+	if language == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n\nIMPORTANT: Output every concept's \"name\" in %s as a concise wiki filename identifier (use hyphens instead of spaces; preserve standard proper nouns or acronyms such as DNA or ATP; never include slashes or path punctuation). Include the original-language term in \"aliases\" whenever a concept name is translated into %s. Keep valid JSON output only.", language, language)
+}
+
 // ScaffoldDefaults copies all embedded default templates to a directory
 // for user customization. Called by `sage-wiki init --prompts`.
 func ScaffoldDefaults(dir string) error {

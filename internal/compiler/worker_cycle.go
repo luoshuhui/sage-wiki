@@ -27,11 +27,13 @@ type passHooks struct {
 func defaultPassHooks() passHooks {
 	return passHooks{
 		indexTier0: func(projectDir string, items []CompileItem, cr *compileRun) int {
-			return indexRawSources(projectDir, items, cr.memStore, cr.itemStore, cr.exOpts...)
+			return indexRawSources(projectDir, items, cr.memStore, cr.itemStore, cr.progress, cr.exOpts...)
 		},
 		indexTier1: func(projectDir string, items []CompileItem, cr *compileRun) (int, int) {
-			return indexAndEmbedSources(cr.opts.Ctx, projectDir, items, cr.memStore, cr.vecStore, cr.embedder,
-				cr.itemStore, cr.bp, cr.chunkStore, cr.cfg.Search.ChunkSizeOrDefault(), cr.cfg.Search.ChunkOverlapOrDefault(), cr.db, cr.exOpts...)
+			idx, emb, embedFailed := indexAndEmbedSourcesWithGuard(cr.opts.Ctx, projectDir, items, cr.memStore, cr.vecStore, cr.embedder,
+				cr.itemStore, cr.bp, cr.chunkStore, cr.cfg.Search.ChunkSizeOrDefault(), cr.cfg.Search.ChunkOverlapOrDefault(), cr.db, cr.progress, cr.cfg, cr.modelGuard, cr.exOpts...)
+			cr.lastEmbedFailed = embedFailed
+			return idx, emb
 		},
 		fullPipeline: runFullPipeline,
 	}
@@ -102,12 +104,21 @@ func (w *Worker) openCycleRun(ctx context.Context) (*cycleRun, error) {
 // per tier in runTiers order, process through the existing pass functions,
 // release per item. Heartbeats run for the cycle's duration.
 func (w *Worker) processCycle(ctx context.Context) (bool, error) {
-	cr, err := w.openCycleRun(ctx)
+	cycleCtx, cycleCancel := context.WithCancel(ctx)
+	defer cycleCancel()
+
+	cr, err := w.openCycleRun(cycleCtx)
 	if err != nil {
 		return false, err
 	}
 	defer cr.cleanup()
 	run := cr.run
+	if w.modelGuard == nil {
+		w.modelGuard = NewModelErrorGuard(run.cfg.Compiler.MaxConsecutiveModelErrorsOrDefault(), cycleCancel)
+	} else {
+		w.modelGuard.SetCancel(cycleCancel)
+	}
+	run.modelGuard = w.modelGuard
 
 	// Enqueue scan (spec C3 step 4): diff sources against the manifest,
 	// upsert added/modified with resolved tiers (shared helper with the
@@ -142,17 +153,42 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 
 	claimed := map[int][]CompileItem{}
 	paths := map[string]struct{}{}
-	for _, tier := range []int{0, 1, 3} {
-		items, err := w.deps.Items.Claim(tier, w.token, w.deps.Config.LeaseTTL, w.deps.Config.ClaimLimit)
-		if err != nil {
-			return false, fmt.Errorf("worker: claim tier %d: %w", tier, err)
+	if w.deps.Config.ClaimLimit <= 1 {
+		for _, tier := range []int{3, 1, 0} {
+			items, err := w.deps.Items.Claim(tier, w.token, w.deps.Config.LeaseTTL, 1)
+			if err != nil {
+				return false, fmt.Errorf("worker: claim tier %d: %w", tier, err)
+			}
+			if len(items) == 0 {
+				continue
+			}
+			target := items[0]
+			w.deps.Progress.QueueEvent("claimed", fmt.Sprintf("tier %d", tier), 1)
+			paths[target.SourcePath] = struct{}{}
+			if !target.PassIndexed {
+				claimed[0] = []CompileItem{target}
+			}
+			if target.Tier >= 1 && !target.PassEmbedded {
+				claimed[1] = []CompileItem{target}
+			}
+			if target.Tier >= 3 && (!target.PassSummarized || !target.PassExtracted || !target.PassWritten) {
+				claimed[3] = []CompileItem{target}
+			}
+			break
 		}
-		claimed[tier] = items
-		if len(items) > 0 {
-			w.deps.Progress.QueueEvent("claimed", fmt.Sprintf("tier %d", tier), len(items))
-		}
-		for _, it := range items {
-			paths[it.SourcePath] = struct{}{}
+	} else {
+		for _, tier := range []int{0, 1, 3} {
+			items, err := w.deps.Items.Claim(tier, w.token, w.deps.Config.LeaseTTL, w.deps.Config.ClaimLimit)
+			if err != nil {
+				return false, fmt.Errorf("worker: claim tier %d: %w", tier, err)
+			}
+			claimed[tier] = items
+			if len(items) > 0 {
+				w.deps.Progress.QueueEvent("claimed", fmt.Sprintf("tier %d", tier), len(items))
+			}
+			for _, it := range items {
+				paths[it.SourcePath] = struct{}{}
+			}
 		}
 	}
 	if len(paths) == 0 {
@@ -252,14 +288,21 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 				run.emitDocFinished(w.deps.ProjectDir, it.SourcePath, 0)
 			}
 		}
+		if w.deps.Config.ClaimLimit <= 1 && len(claimed[1]) == 1 && !errored[claimed[0][0].SourcePath] && !readFailed[claimed[0][0].SourcePath] {
+			claimed[1][0].PassIndexed = true
+		}
 	}
-	if len(claimed[1]) > 0 {
+	if len(claimed[1]) > 0 && !(w.deps.Config.ClaimLimit <= 1 && (len(errored) > 0 || len(readFailed) > 0 || ctx.Err() != nil)) {
 		run.progress.StartPhase("Tier 1: Index + embed sources", len(claimed[1]))
 		runPass("tier1-embed", claimed[1], func() {
 			w.hooks.indexTier1(w.deps.ProjectDir, claimed[1], run)
 		})
 		run.progress.EndPhase()
 		for _, it := range claimed[1] {
+			if run.lastEmbedFailed || (w.modelGuard != nil && w.modelGuard.Tripped()) {
+				errored[it.SourcePath] = true
+				continue
+			}
 			if !errored[it.SourcePath] && !readFailed[it.SourcePath] {
 				run.emitDocFinished(w.deps.ProjectDir, it.SourcePath, 1)
 			}
@@ -269,7 +312,7 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 	// Tier 3: full LLM pipeline; per-item failure = absent from
 	// SucceededSources (mirrors runTiers' MarkPass rule).
 	tier3Incomplete := false
-	if len(claimed[3]) > 0 {
+	if len(claimed[3]) > 0 && !(w.deps.Config.ClaimLimit <= 1 && (len(errored) > 0 || len(readFailed) > 0 || ctx.Err() != nil || (w.modelGuard != nil && w.modelGuard.Tripped()))) {
 		var toProcess []SourceInfo
 		for _, it := range claimed[3] {
 			toProcess = append(toProcess, SourceInfo{Path: it.SourcePath, Hash: it.Hash, Type: it.FileType, Size: it.SizeBytes})
@@ -285,25 +328,40 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 				}
 			}()
 			cacheEnabled := run.cfg.Compiler.PromptCacheEnabled()
+			var onCheckpoint func() error
+			if w.deps.Config.ClaimLimit <= 1 {
+				onCheckpoint = func() error {
+					saveCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					if err := manifest.MergeSave(saveCtx, run.mfPath, run.base, run.mf); err != nil {
+						return err
+					}
+					run.base = run.mf.Clone()
+					return nil
+				}
+			}
 			pipelineResult = w.hooks.fullPipeline(toProcess, FullPipelineOpts{
-				Ctx:          ctx,
-				ProjectDir:   w.deps.ProjectDir,
-				Config:       run.cfg,
-				Client:       run.client,
-				Manifest:     run.mf,
-				DB:           run.db,
-				MemStore:     run.memStore,
-				VecStore:     run.vecStore,
-				ChunkStore:   run.chunkStore,
-				OntStore:     run.pipelineOntStore,
-				TrustStore:   run.trustStore,
-				Embedder:     run.embedder,
-				Backpressure: run.bp,
-				ItemStore:    run.itemStore,
-				CacheEnabled: cacheEnabled,
-				Progress:     run.progress,
-				Sink:         run.opts.Sink,
-				Prompts:      run.opts.Prompts,
+				Ctx:               cycleCtx,
+				ProjectDir:        w.deps.ProjectDir,
+				Config:            run.cfg,
+				Client:            run.client,
+				Manifest:          run.mf,
+				DB:                run.db,
+				MemStore:          run.memStore,
+				VecStore:          run.vecStore,
+				ChunkStore:        run.chunkStore,
+				OntStore:          run.pipelineOntStore,
+				TrustStore:        run.trustStore,
+				Embedder:          run.embedder,
+				Backpressure:      run.bp,
+				ItemStore:         run.itemStore,
+				CacheEnabled:      cacheEnabled,
+				Progress:          run.progress,
+				Sink:              run.opts.Sink,
+				Prompts:           run.opts.Prompts,
+				StageCheckpoint:   w.deps.Config.ClaimLimit <= 1,
+				OnStageCheckpoint: onCheckpoint,
+				ModelErrors:       w.modelGuard,
 			})
 		}()
 		run.progress.EndPhase()
@@ -360,7 +418,9 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 			continue // lease left to expire — no release, no budget change
 		}
 		it := claimedItemFor(claimed, p)
-		if errored[p] {
+		if ctx.Err() != nil {
+			w.release(p, store.ReleaseDone)
+		} else if errored[p] {
 			failures++
 			if it.Attempts+1 >= w.deps.Config.MaxAttempts {
 				w.release(p, store.ReleaseFailed)
@@ -412,6 +472,10 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 			"items", len(paths), "streak", w.failStreak)
 	} else {
 		w.failStreak = 0
+	}
+
+	if w.modelGuard != nil && w.modelGuard.Tripped() {
+		return false, w.modelGuard.Err()
 	}
 
 	// Post-pass sweeps (spec C3 step 7, runTiers parity): serve-mode

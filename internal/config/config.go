@@ -261,8 +261,10 @@ type EmbedConfig struct {
 type CompilerConfig struct {
 	MaxParallel      int `yaml:"max_parallel"`
 	DebounceSeconds  int `yaml:"debounce_seconds"`
-	SummaryMaxTokens int `yaml:"summary_max_tokens"`
-	ArticleMaxTokens int `yaml:"article_max_tokens"`
+	SummaryMaxTokens          int `yaml:"summary_max_tokens"`
+	SummaryGroupMaxBytes      int `yaml:"summary_group_max_bytes,omitempty"` // max UTF-8 bytes per summarize group (0 = unlimited)
+	MaxConsecutiveModelErrors int `yaml:"max_consecutive_model_errors,omitempty"` // abort compile after N consecutive model errors (default: 3)
+	ArticleMaxTokens          int `yaml:"article_max_tokens"`
 	ExtractMaxTokens int `yaml:"extract_max_tokens,omitempty"` // max output tokens for concept extraction (default: 8192)
 	ExtractBatchSize int `yaml:"extract_batch_size,omitempty"` // summaries per concept extraction call (default: 20)
 	// Temperature (SPEC-04 D2): sampling temperature for compile passes.
@@ -513,6 +515,14 @@ func (c CompilerConfig) BackpressureIsEnabled() bool {
 		return true
 	}
 	return *c.BackpressureEnabled
+}
+
+// MaxConsecutiveModelErrorsOrDefault returns the consecutive model error limit (default: 3).
+func (c CompilerConfig) MaxConsecutiveModelErrorsOrDefault() int {
+	if c.MaxConsecutiveModelErrors <= 0 {
+		return 3
+	}
+	return c.MaxConsecutiveModelErrors
 }
 
 // StripBrokenLinksEnabled returns whether dead [[wikilinks]] are stripped
@@ -1437,6 +1447,12 @@ func (c *Config) Validate() error {
 		if m.Encryption.Enabled && m.Encryption.KeyFile == "" {
 			return fmt.Errorf("config: mirror.encryption.key_file required when mirror.encryption.enabled")
 		}
+	}
+	if c.Compiler.SummaryGroupMaxBytes < 0 {
+		return fmt.Errorf("config: compiler.summary_group_max_bytes must be non-negative, got %d", c.Compiler.SummaryGroupMaxBytes)
+	}
+	if c.Compiler.MaxConsecutiveModelErrors < 0 {
+		return fmt.Errorf("config: compiler.max_consecutive_model_errors must be non-negative, got %d", c.Compiler.MaxConsecutiveModelErrors)
 	}
 	if c.Serve.Transport != "" {
 		if c.Serve.Transport != "stdio" && c.Serve.Transport != "sse" {

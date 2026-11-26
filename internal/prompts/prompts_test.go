@@ -321,3 +321,18 @@ func TestScaffoldCurateConceptsHeaderVars(t *testing.T) {
 		t.Errorf("scaffold header carries summarize vars CurateData does not expose: %q", head)
 	}
 }
+
+func TestConceptNameLanguageInstruction(t *testing.T) {
+	if got := ConceptNameLanguageInstruction(""); got != "" {
+		t.Errorf("empty language should return empty string, got %q", got)
+	}
+	instr := ConceptNameLanguageInstruction("简体中文")
+	for _, want := range []string{"简体中文", "wiki filename identifier", "aliases"} {
+		if !strings.Contains(instr, want) {
+			t.Errorf("instruction missing %q: %q", want, instr)
+		}
+	}
+	if strings.Contains(instr, "Write your entire response in") {
+		t.Errorf("JSON instruction must not contain prose LanguageInstruction phrase: %q", instr)
+	}
+}

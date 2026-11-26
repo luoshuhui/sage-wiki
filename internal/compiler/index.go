@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xoai/sage-wiki/internal/config"
 	"github.com/xoai/sage-wiki/internal/embed"
 	"github.com/xoai/sage-wiki/internal/extract"
 	"github.com/xoai/sage-wiki/internal/extract/parsers"
@@ -24,13 +25,19 @@ var parserRegistry = parsers.NewRegistry()
 // indexRawSources indexes source files into FTS5 at Tier 0 (no embedding).
 // Uses "src:" prefix on entry IDs to distinguish from compiled article entries.
 // Skips sources that already have a compiled entry (non-prefixed) in FTS5.
-func indexRawSources(projectDir string, sources []CompileItem, memStore store.EntryStore, items store.CompileItemStore, extractOpts ...extract.ExtractOpts) int {
+func indexRawSources(projectDir string, sources []CompileItem, memStore store.EntryStore, items store.CompileItemStore, progress *Progress, extractOpts ...extract.ExtractOpts) int {
 	indexed := 0
 	for _, src := range sources {
+		if progress != nil {
+			progress.ItemStart(src.SourcePath)
+		}
 		// Skip if a compiled entry already exists (higher quality)
 		if existing, _ := memStore.Get(src.SourcePath); existing != nil {
 			if err := items.MarkPass(src.SourcePath, "indexed"); err != nil {
 				log.Warn("mark pass failed", "path", src.SourcePath, "pass", "indexed", "error", err)
+			}
+			if progress != nil {
+				progress.ItemDone(src.SourcePath, "indexed")
 			}
 			indexed++
 			continue
@@ -42,6 +49,9 @@ func indexRawSources(projectDir string, sources []CompileItem, memStore store.En
 			log.Warn("tier 0 index: extract failed", "path", src.SourcePath, "error", err)
 			if merr := items.MarkError(src.SourcePath, err); merr != nil {
 				log.Warn("mark error failed", "path", src.SourcePath, "error", merr)
+			}
+			if progress != nil {
+				progress.ItemError(src.SourcePath, err)
 			}
 			continue
 		}
@@ -67,6 +77,9 @@ func indexRawSources(projectDir string, sources []CompileItem, memStore store.En
 		if err := items.MarkPass(src.SourcePath, "indexed"); err != nil {
 			log.Warn("mark pass failed", "path", src.SourcePath, "pass", "indexed", "error", err)
 		}
+		if progress != nil {
+			progress.ItemDone(src.SourcePath, "indexed")
+		}
 		indexed++
 	}
 	return indexed
@@ -83,6 +96,8 @@ var indexApplyHookForTest func(idx int)
 type embedPayload struct {
 	src             CompileItem
 	extractErr      error // → MarkError in apply
+	embedErr        error // non-nil when model error guard aborted embedding
+	realEmbedErr    bool  // true when a non-ignored embedding failure occurred
 	empty           bool  // content.Text == "" → skip entirely (today's behavior)
 	chunks          []extract.Chunk
 	chunkEmbeddings [][]float32
@@ -110,8 +125,48 @@ func indexAndEmbedSources(
 	chunkSize int,
 	chunkOverlap int,
 	db store.DBHandle,
+	progress *Progress,
 	extractOpts ...extract.ExtractOpts,
 ) (indexed, embedded int) {
+	indexed, embedded, _ = indexAndEmbedSourcesWithGuard(
+		ctx,
+		projectDir,
+		sources,
+		memStore,
+		vecStore,
+		embedder,
+		items,
+		bp,
+		chunkStore,
+		chunkSize,
+		chunkOverlap,
+		db,
+		progress,
+		nil,
+		nil,
+		extractOpts...,
+	)
+	return indexed, embedded
+}
+
+func indexAndEmbedSourcesWithGuard(
+	ctx context.Context,
+	projectDir string,
+	sources []CompileItem,
+	memStore store.EntryStore,
+	vecStore store.VectorStore,
+	embedder embed.Embedder,
+	items store.CompileItemStore,
+	bp *BackpressureController,
+	chunkStore store.ChunkStore,
+	chunkSize int,
+	chunkOverlap int,
+	db store.DBHandle,
+	progress *Progress,
+	cfg *config.Config,
+	guard *ModelErrorGuard,
+	extractOpts ...extract.ExtractOpts,
+) (indexed, embedded int, embedFailed bool) {
 	// Step 1: FTS5 index any sources not yet indexed
 	for _, src := range sources {
 		if src.PassIndexed {
@@ -188,8 +243,11 @@ func indexAndEmbedSources(
 			if err := items.MarkPass(src.SourcePath, "embedded"); err != nil {
 				log.Warn("mark pass failed (no embedder)", "path", src.SourcePath, "pass", "embedded", "error", err)
 			}
+			if progress != nil {
+				progress.ItemDone(src.SourcePath, "no embedder")
+			}
 		}
-		return indexed, 0
+		return indexed, 0, false
 	}
 
 	if chunkSize <= 0 {
@@ -236,20 +294,34 @@ func indexAndEmbedSources(
 			if err != nil {
 				log.Warn("tier 1 embed: extract failed", "path", s.SourcePath, "error", err)
 				p.extractErr = err
+				if progress != nil {
+					progress.ItemError(s.SourcePath, err)
+				}
 				return
 			}
 
 			if content.Text == "" {
 				p.empty = true
+				if progress != nil {
+					progress.ItemDone(s.SourcePath, "empty")
+				}
 				return
 			}
 
 			p.chunks = extract.ChunkText(content.Text, chunkSize, chunkOverlap)
+			log.Info("tier 1 embed start", "path", s.SourcePath, "chunks", len(p.chunks))
+			if progress != nil {
+				progress.ItemStart(fmt.Sprintf("%s (0/%d chunks)", filepath.Base(s.SourcePath), len(p.chunks)))
+			}
 
 			// Embed each chunk sequentially (same pattern as write.go:250-260)
 			p.chunkEmbeddings = make([][]float32, len(p.chunks))
 			p.allChunksOK = true
 			for i, c := range p.chunks {
+				if (ctx != nil && ctx.Err() != nil) || (guard != nil && guard.Tripped()) {
+					p.allChunksOK = false
+					break
+				}
 				vec, err := embedder.Embed(c.Text)
 				if err != nil {
 					p.allChunksOK = false
@@ -258,12 +330,38 @@ func indexAndEmbedSources(
 						log.Warn("embedding rate limited", "delay", delay)
 					}
 					log.Warn("tier 1 chunk embed failed", "path", s.SourcePath, "chunk", i, "error", err)
+					if !isIgnoredAutoEmbedError(cfg, err) {
+						p.realEmbedErr = true
+						if guard != nil && guard.RecordError(err) {
+							p.embedErr = guard.Err()
+							break
+						}
+					}
 					continue
+				}
+				if guard != nil {
+					guard.RecordSuccess()
 				}
 				p.chunkEmbeddings[i] = vec
 				if bp != nil {
 					bp.OnSuccess()
 				}
+				log.Debug("tier 1 chunk embedded", "path", s.SourcePath, "chunk", i+1, "total_chunks", len(p.chunks))
+				if (i+1)%20 == 0 && i+1 < len(p.chunks) {
+					log.Info("tier 1 embed progress", "path", s.SourcePath, "chunk", i+1, "total_chunks", len(p.chunks))
+					if progress != nil {
+						progress.ItemStart(fmt.Sprintf("%s (%d/%d chunks)", filepath.Base(s.SourcePath), i+1, len(p.chunks)))
+					}
+				}
+			}
+
+			if p.allChunksOK {
+				log.Info("tier 1 embed done", "path", s.SourcePath, "chunks", len(p.chunks))
+				if progress != nil {
+					progress.ItemDone(s.SourcePath, fmt.Sprintf("%d chunks", len(p.chunks)))
+				}
+			} else if progress != nil {
+				progress.ItemError(s.SourcePath, fmt.Errorf("chunk embedding incomplete (%d chunks)", len(p.chunks)))
 			}
 		}(payload)
 	}
@@ -277,17 +375,24 @@ func indexAndEmbedSources(
 		if indexApplyHookForTest != nil {
 			indexApplyHookForTest(i)
 		}
-		if ctx != nil && ctx.Err() != nil {
+		if (ctx != nil && ctx.Err() != nil) || (guard != nil && guard.Tripped()) {
 			log.Warn("tier 1 embed: cancel observed during apply — remaining sources deferred to next compile", "applied", i, "total", len(applyList))
+			if guard != nil && guard.Tripped() {
+				embedFailed = true
+			}
 			break
 		}
 		s := p.src
 
 		if p.extractErr != nil {
+			embedFailed = true
 			if merr := items.MarkError(s.SourcePath, p.extractErr); merr != nil {
 				log.Warn("mark error failed", "path", s.SourcePath, "error", merr)
 			}
 			continue
+		}
+		if p.realEmbedErr || p.embedErr != nil {
+			embedFailed = true
 		}
 		if p.empty {
 			continue
@@ -332,6 +437,7 @@ func indexAndEmbedSources(
 				return nil
 			}); err != nil {
 				log.Error("tier 1 chunk indexing failed", "path", s.SourcePath, "error", err)
+				embedFailed = true
 				if merr := items.MarkError(s.SourcePath, err); merr != nil {
 					log.Warn("mark error failed", "path", s.SourcePath, "error", merr)
 				}
@@ -356,5 +462,5 @@ func indexAndEmbedSources(
 		}
 		embedded++
 	}
-	return indexed, embedded
+	return indexed, embedded, embedFailed
 }

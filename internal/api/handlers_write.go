@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"regexp"
 
 	"github.com/xoai/sage-wiki/internal/pathsafe"
 )
@@ -11,8 +10,6 @@ import (
 // wrapping happens in the route table (router.go), not here.
 
 const maxCaptureBytes = 100 * 1024 // mirrors mcp maxCaptureSize (tools_write.go:369)
-
-var conceptIDShape = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 func (r *Router) handleAddSource(w http.ResponseWriter, req *http.Request) {
 	args, err := decodeJSONBody(req)
@@ -59,8 +56,8 @@ func (r *Router) handleWriteSummary(w http.ResponseWriter, req *http.Request) {
 
 func (r *Router) handleWriteArticle(w http.ResponseWriter, req *http.Request) {
 	concept := req.PathValue("concept")
-	if !conceptIDShape.MatchString(concept) {
-		writeError(w, http.StatusBadRequest, CodeInvalidArgument, "concept must be lowercase-hyphenated (e.g. self-attention)", map[string]any{"field": "concept", "got": concept})
+	if !pathsafe.ValidConceptID(concept) {
+		writeError(w, http.StatusBadRequest, CodeInvalidArgument, "concept must be lowercase-hyphenated without path punctuation", map[string]any{"field": "concept", "got": concept})
 		return
 	}
 	args, err := decodeJSONBody(req)

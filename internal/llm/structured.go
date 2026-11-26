@@ -73,11 +73,15 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request
 		}
 		req = req.WithContext(reqCtx) // cancellation reaches the in-flight call
 
+		start := time.Now()
+		log.Debug("llm request start", "provider", c.ProviderName(), "path", req.URL.Path, "attempt", attempt+1)
+
 		resp, err := c.client.Do(req)
 		if err != nil {
 			if cancelAttempt != nil {
 				cancelAttempt()
 			}
+			log.Debug("llm request failed", "provider", c.ProviderName(), "path", req.URL.Path, "attempt", attempt+1, "duration", time.Since(start).Round(time.Millisecond), "error", err)
 			return nil, fmt.Errorf("llm: request failed: %w", err)
 		}
 
@@ -90,6 +94,7 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request
 		if cancelAttempt != nil {
 			cancelAttempt()
 		}
+		log.Debug("llm request done", "provider", c.ProviderName(), "path", req.URL.Path, "attempt", attempt+1, "status", resp.StatusCode, "bytes", len(body), "duration", time.Since(start).Round(time.Millisecond))
 		if rerr != nil {
 			// Dropped mid-body — transient transport failure. Retry, and
 			// preserve the error identity (issue #114 R2: previously

@@ -347,7 +347,7 @@ func TestWorker_HeartbeatRefreshes(t *testing.T) {
 	h.worker.hooks.indexTier1 = func(projectDir string, items []CompileItem, cr *compileRun) (int, int) {
 		time.Sleep(1200 * time.Millisecond)
 		return indexAndEmbedSources(context.Background(), projectDir, items, cr.memStore, cr.vecStore, cr.embedder,
-			cr.itemStore, cr.bp, cr.chunkStore, cr.cfg.Search.ChunkSizeOrDefault(), cr.cfg.Search.ChunkOverlapOrDefault(), cr.db, cr.exOpts...)
+			cr.itemStore, cr.bp, cr.chunkStore, cr.cfg.Search.ChunkSizeOrDefault(), cr.cfg.Search.ChunkOverlapOrDefault(), cr.db, nil, cr.exOpts...)
 	}
 
 	claimTime := time.Now().UTC().Truncate(time.Second)
@@ -754,5 +754,118 @@ func TestWorker_MalformedPromptOverrideWarnsAndFallsBack(t *testing.T) {
 	}
 	if item.Status != "done" {
 		t.Errorf("cycle did not complete cleanly: status=%q", item.Status)
+	}
+}
+
+func TestWorker_ClaimLimit1_StrictSingleDocPipeline(t *testing.T) {
+	h := newWorkerHarness(t, 3, http.StatusOK)
+	h.writeSource(t, "a.md", "# Alpha\n\nAlpha content.")
+	h.writeSource(t, "b.md", "# Beta\n\nBeta content.")
+	h.newWorker(t, 50*time.Millisecond, time.Second, 5)
+	h.worker.deps.Config.ClaimLimit = 1
+
+	var logSteps []string
+	h.worker.hooks.indexTier0 = func(projectDir string, items []CompileItem, cr *compileRun) int {
+		for _, it := range items {
+			logSteps = append(logSteps, "T0:"+it.SourcePath)
+			_ = cr.itemStore.MarkPass(it.SourcePath, "indexed")
+		}
+		return len(items)
+	}
+	h.worker.hooks.indexTier1 = func(projectDir string, items []CompileItem, cr *compileRun) (int, int) {
+		for _, it := range items {
+			if !it.PassIndexed {
+				t.Errorf("expected PassIndexed=true before Tier 1 for %s", it.SourcePath)
+			}
+			logSteps = append(logSteps, "T1:"+it.SourcePath)
+			_ = cr.itemStore.MarkPass(it.SourcePath, "embedded")
+		}
+		return 0, len(items)
+	}
+	h.worker.hooks.fullPipeline = func(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineResult {
+		succeeded := make([]string, 0, len(sources))
+		for _, s := range sources {
+			logSteps = append(logSteps, "T3:"+s.Path)
+			succeeded = append(succeeded, s.Path)
+		}
+		return &FullPipelineResult{Pass23Completed: true, SucceededSources: succeeded}
+	}
+
+	// Cycle 1 must finish raw/a.md end-to-end without touching raw/b.md.
+	worked, err := h.worker.cycle(context.Background())
+	if err != nil || !worked {
+		t.Fatalf("cycle 0: worked=%v err=%v", worked, err)
+	}
+	gotA, _ := h.items.GetByPath("raw/a.md")
+	if gotA == nil || gotA.Status != "done" {
+		t.Fatalf("expected raw/a.md done after cycle 0, got %+v", gotA)
+	}
+	gotB, _ := h.items.GetByPath("raw/b.md")
+	if gotB != nil && (gotB.PassIndexed || gotB.PassEmbedded || gotB.PassWritten) {
+		t.Fatalf("raw/b.md must not be touched before raw/a.md completes, got %+v", gotB)
+	}
+
+	// Cycle 2 must process raw/b.md end-to-end.
+	worked, err = h.worker.cycle(context.Background())
+	if err != nil || !worked {
+		t.Fatalf("cycle 1: worked=%v err=%v", worked, err)
+	}
+	gotB, _ = h.items.GetByPath("raw/b.md")
+	if gotB == nil || gotB.Status != "done" {
+		t.Fatalf("expected raw/b.md done after cycle 1, got %+v", gotB)
+	}
+
+	want := []string{
+		"T0:raw/a.md", "T1:raw/a.md", "T3:raw/a.md",
+		"T0:raw/b.md", "T1:raw/b.md", "T3:raw/b.md",
+	}
+	if len(logSteps) != len(want) {
+		t.Fatalf("steps = %v, want %v", logSteps, want)
+	}
+	for i := range want {
+		if logSteps[i] != want[i] {
+			t.Errorf("step %d = %q, want %q (all=%v)", i, logSteps[i], want[i], logSteps)
+		}
+	}
+}
+
+func TestWorker_ClaimLimit1_StopsOnTier1Error(t *testing.T) {
+	h := newWorkerHarness(t, 3, http.StatusOK)
+	h.writeSource(t, "a.md", "# Alpha\n\nAlpha content.")
+	h.writeSource(t, "b.md", "# Beta\n\nBeta content.")
+	h.newWorker(t, 50*time.Millisecond, time.Second, 5)
+	h.worker.deps.Config.ClaimLimit = 1
+
+	tier3Called := false
+	h.worker.hooks.indexTier0 = func(projectDir string, items []CompileItem, cr *compileRun) int {
+		for _, it := range items {
+			_ = cr.itemStore.MarkPass(it.SourcePath, "indexed")
+		}
+		return len(items)
+	}
+	h.worker.hooks.indexTier1 = func(projectDir string, items []CompileItem, cr *compileRun) (int, int) {
+		for _, it := range items {
+			_ = cr.itemStore.MarkError(it.SourcePath, context.DeadlineExceeded)
+		}
+		return 0, 0
+	}
+	h.worker.hooks.fullPipeline = func(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineResult {
+		tier3Called = true
+		return &FullPipelineResult{Pass23Completed: true}
+	}
+
+	if _, err := h.worker.cycle(context.Background()); err != nil {
+		t.Fatalf("cycle: %v", err)
+	}
+	if tier3Called {
+		t.Fatal("Tier 3 must not run when Tier 1 errored in single-doc mode")
+	}
+	gotA, _ := h.items.GetByPath("raw/a.md")
+	if gotA == nil || !gotA.PassIndexed || gotA.PassEmbedded || gotA.Attempts != 1 {
+		t.Fatalf("expected raw/a.md indexed=true embedded=false attempts=1, got %+v", gotA)
+	}
+	gotB, _ := h.items.GetByPath("raw/b.md")
+	if gotB != nil && (gotB.PassIndexed || gotB.PassEmbedded || gotB.PassWritten) {
+		t.Fatalf("raw/b.md must not be touched when raw/a.md errored, got %+v", gotB)
 	}
 }

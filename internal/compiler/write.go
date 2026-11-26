@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,6 +76,7 @@ type ArticleWriteOpts struct {
 	Ctx context.Context
 	// Temperature (SPEC-04 D2): the compile sampling temperature.
 	Temperature *float64
+	ModelErrors *ModelErrorGuard
 }
 
 // writeApplyHookForTest is the fault-injection seam for the
@@ -123,9 +125,9 @@ func WriteArticles(opts ArticleWriteOpts, concepts []ExtractedConcept) []Article
 	}
 
 	for i, concept := range concepts {
-		// Stop launching new article writes once the compile is cancelled;
+		// Stop launching new article writes once the compile is cancelled or model guard trips;
 		// already-launched writes finish or abort via their ctx-bound LLM call.
-		if opts.Ctx != nil && opts.Ctx.Err() != nil {
+		if (opts.Ctx != nil && opts.Ctx.Err() != nil) || (opts.ModelErrors != nil && opts.ModelErrors.Tripped()) {
 			break
 		}
 		wg.Add(1)
@@ -153,10 +155,16 @@ func WriteArticles(opts ArticleWriteOpts, concepts []ExtractedConcept) []Article
 					log.Warn("rate limited in write pass, backing off", "delay", delay, "new_limit", opts.Backpressure.CurrentLimit())
 					time.Sleep(delay)
 				}
+				if !errors.Is(result.Error, context.Canceled) && opts.ModelErrors != nil {
+					opts.ModelErrors.RecordError(result.Error)
+				}
 				log.Error("write article failed", "progress", fmt.Sprintf("%d/%d", n, total), "concept", c.Name, "error", result.Error)
 			} else {
 				if opts.Backpressure != nil {
 					opts.Backpressure.OnSuccess()
+				}
+				if opts.ModelErrors != nil {
+					opts.ModelErrors.RecordSuccess()
 				}
 				log.Info("article prepared", "progress", fmt.Sprintf("%d/%d", n, total), "concept", c.Name)
 			}

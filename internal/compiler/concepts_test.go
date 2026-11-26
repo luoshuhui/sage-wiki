@@ -48,7 +48,7 @@ func TestExtractConcepts_AllEmptyReturnsError(t *testing.T) {
 	}
 	summaries := []SummaryResult{{SourcePath: "raw/a.md", Summary: "A valid summary of the source."}}
 
-	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 20, 8192, 1, nil, nil)
+	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 20, 8192, 1, nil, nil, "")
 	if err == nil {
 		t.Fatal("expected error when all concept-extraction batches return empty content")
 	}
@@ -75,7 +75,7 @@ func TestExtractConcepts_SuccessReturnsConcepts(t *testing.T) {
 	}
 	summaries := []SummaryResult{{SourcePath: "raw/a.md", Summary: "A valid summary of the source."}}
 
-	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 20, 8192, 1, nil, nil)
+	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 20, 8192, 1, nil, nil, "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestExtractConcepts_ParseErrorReturnsError(t *testing.T) {
 	}
 	summaries := []SummaryResult{{SourcePath: "raw/a.md", Summary: "A valid summary."}}
 
-	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 20, 8192, 1, nil, nil)
+	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 20, 8192, 1, nil, nil, "")
 	if err == nil {
 		t.Fatal("expected error when all batches return unparseable content")
 	}
@@ -144,7 +144,7 @@ func TestExtractConcepts_PartialFailureProceeds(t *testing.T) {
 
 	// batchSize=1 → 2 batches; concurrency=1 → serialized so the call counter is
 	// deterministic (exactly one batch succeeds, one fails).
-	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 1, 8192, 1, nil, nil)
+	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 1, 8192, 1, nil, nil, "")
 	if err == nil {
 		t.Fatal("partial failure must return a non-nil *PartialFailureError (issue #166)")
 	}
@@ -160,5 +160,49 @@ func TestExtractConcepts_PartialFailureProceeds(t *testing.T) {
 	}
 	if len(concepts) != 1 {
 		t.Errorf("expected 1 concept from the successful batch, got %d", len(concepts))
+	}
+}
+
+func TestExtractConcepts_LanguagePassedAndSanitized(t *testing.T) {
+	var capturedPrompt string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		capturedPrompt = string(body)
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{
+				"content": `[
+					{"name": "傅里叶分析", "aliases": ["Fourier Analysis"], "sources": ["raw/a.md"], "type": "concept"},
+					{"name": "ATP 合成酶（线粒体）", "aliases": ["ATP synthase"], "sources": ["raw/a.md"], "type": "concept"},
+					{"name": "../bad-path", "aliases": [], "sources": ["raw/a.md"], "type": "concept"},
+					{"name": "a/b", "aliases": [], "sources": ["raw/a.md"], "type": "concept"}
+				]`,
+			}}},
+			"model": "m",
+			"usage": map[string]int{"total_tokens": 10},
+		})
+	}))
+	defer server.Close()
+
+	client, err := llm.NewClient("openai", "fake-key", server.URL, -1)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	summaries := []SummaryResult{{SourcePath: "raw/a.md", Summary: "傅里叶分析与ATP合成酶。"}}
+
+	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 20, 8192, 1, nil, nil, "简体中文")
+	if err != nil {
+		t.Fatalf("ExtractConcepts: %v", err)
+	}
+	if !strings.Contains(capturedPrompt, "简体中文") {
+		t.Errorf("expected language in prompt, got %s", capturedPrompt)
+	}
+	if len(concepts) != 2 {
+		t.Fatalf("expected 2 sanitized concepts (dangerous paths filtered), got %+v", concepts)
+	}
+	if concepts[0].Name != "傅里叶分析" {
+		t.Errorf("concepts[0].Name = %q, want 傅里叶分析", concepts[0].Name)
+	}
+	if concepts[1].Name != "atp-合成酶-线粒体" {
+		t.Errorf("concepts[1].Name = %q, want atp-合成酶-线粒体", concepts[1].Name)
 	}
 }

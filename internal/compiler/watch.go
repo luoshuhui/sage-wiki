@@ -311,6 +311,9 @@ func addRecursive(watcher *fsnotify.Watcher, dir string) error {
 			return nil
 		}
 		if d.IsDir() {
+			if path != walkPath && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
 			if err := watcher.Add(path); err != nil {
 				return err
 			}

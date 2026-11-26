@@ -216,12 +216,12 @@ func TestValidateRelRejectsEmpty(t *testing.T) {
 }
 
 func TestValidConceptID(t *testing.T) {
-	for _, ok := range []string{"concept", "self-attention", "a1-b2"} {
+	for _, ok := range []string{"concept", "self-attention", "a1-b2", "傅里叶分析", "atp-合成酶"} {
 		if !ValidConceptID(ok) {
 			t.Errorf("ValidConceptID(%q) = false, want true", ok)
 		}
 	}
-	for _, bad := range []string{"", "Concept", "has_underscore", "../x", "a..b", "a-", "-a", "a--b"} {
+	for _, bad := range []string{"", "Concept", "has_underscore", "../x", "a..b", "a-", "-a", "a--b", "傅里叶/分析", "傅里叶：分析", "a\uff0fb"} {
 		if ValidConceptID(bad) {
 			t.Errorf("ValidConceptID(%q) = true, want false", bad)
 		}

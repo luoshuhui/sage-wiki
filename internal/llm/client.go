@@ -387,6 +387,7 @@ func (c *Client) Pass() string {
 // trackUsage records token usage if a tracker is attached, and fires a
 // UsageEvent if a recorder is attached.
 func (c *Client) trackUsage(ctx context.Context, model string, usage Usage) {
+	log.Debug("llm usage", "provider", c.providerName, "model", model, "input_tokens", usage.InputTokens, "output_tokens", usage.OutputTokens)
 	if c.tracker != nil {
 		c.tracker.Track(c.pass, model, usage, false)
 	}

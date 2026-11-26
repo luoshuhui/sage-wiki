@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xoai/sage-wiki/internal/extract"
 	"github.com/xoai/sage-wiki/internal/llm"
@@ -64,7 +65,7 @@ func TestSummarizeOneReusesExistingSummaryOnHashMatch(t *testing.T) {
 	buildSummaryFile(t, filepath.Join(projectDir, outputDir), "sources-doc", sourceHash, longBody)
 
 	info := SourceInfo{Path: "sources/doc.md", Hash: sourceHash, Type: "article"}
-	result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, "")
+	result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, "", 0)
 
 	if result.Error != nil {
 		t.Fatalf("expected no error, got: %v", result.Error)
@@ -86,7 +87,7 @@ func TestSummarizeOneSkipsReusedWhenHashMismatch(t *testing.T) {
 
 	// Hash differs → must not reuse; extraction of missing source returns an error
 	info := SourceInfo{Path: "sources/doc.md", Hash: "sha256:new", Type: "article"}
-	result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, "")
+	result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, "", 0)
 
 	if result.Error == nil {
 		t.Fatal("expected an error (extract should fail on missing source), got nil")
@@ -105,7 +106,7 @@ func TestSummarizeOneSkipsReusedWhenSummaryTooShort(t *testing.T) {
 
 	// Body below 100 chars → must not reuse
 	info := SourceInfo{Path: "sources/doc.md", Hash: sourceHash, Type: "article"}
-	result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, "")
+	result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, "", 0)
 
 	if result.Error == nil {
 		t.Fatal("expected an error (extract should fail on missing source), got nil")
@@ -121,7 +122,7 @@ func TestSummarizeOneSkipsReusedWhenNoSummaryFile(t *testing.T) {
 
 	// No summary file exists → must not reuse
 	info := SourceInfo{Path: "sources/doc.md", Hash: "sha256:abc123", Type: "article"}
-	result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, "")
+	result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, "", 0)
 
 	if result.Error == nil {
 		t.Fatal("expected an error (extract should fail on missing source), got nil")
@@ -245,7 +246,7 @@ func TestGroupChunksMaxTokensZero(t *testing.T) {
 }
 
 func TestSynthesizeHierarchicalEmpty(t *testing.T) {
-	_, err := synthesizeHierarchical(context.Background(), nil, "test.md", nil, "", 2000, "", nil)
+	_, err := synthesizeHierarchical(context.Background(), nil, "test.md", nil, "", 2000, 0, "", nil)
 	if err == nil {
 		t.Error("expected error for empty summaries")
 	}
@@ -253,7 +254,7 @@ func TestSynthesizeHierarchicalEmpty(t *testing.T) {
 
 func TestSynthesizeHierarchicalSingleSummary(t *testing.T) {
 	// Single summary should pass through without LLM call
-	result, err := synthesizeHierarchical(context.Background(), []string{"already done"}, "test.md", nil, "", 2000, "", nil)
+	result, err := synthesizeHierarchical(context.Background(), []string{"already done"}, "test.md", nil, "", 2000, 0, "", nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -323,7 +324,7 @@ func TestSummarizeReuseContextHash(t *testing.T) {
 		// Source file must exist for the non-reuse regeneration path... no:
 		// reuse path doesn't read the source. Only non-reuse needs it, and
 		// it will fail on missing source — which still proves non-reuse.
-		result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, runCtx)
+		result := summarizeOne(context.Background(), projectDir, outputDir, info, nil, "", 0, nil, "", "", nil, nil, nil, false, runCtx, 0)
 		if wantReuse {
 			if result.Summary != strings.TrimSpace(longBody) {
 				t.Errorf("%s: want reuse, got regeneration or error (err=%v len=%d)",
@@ -378,5 +379,84 @@ func TestSummarizeReuseBreaksOnConfigDrift(t *testing.T) {
 	mutated.Templates = "t2"
 	if mutated.ContextDigest() == d1 {
 		t.Fatal("template change did not change ContextDigest — drift on templates axis would reuse stale summary")
+	}
+}
+
+func TestGroupChunksWithMaxBytes_SplitsByByteCap(t *testing.T) {
+	chunks := make([]extract.Chunk, 25)
+	var expected strings.Builder
+	for i := range chunks {
+		text := fmt.Sprintf("chunk-%02d-", i) + strings.Repeat("a", 10000)
+		chunks[i] = extract.Chunk{Index: i, Text: text}
+		expected.WriteString(text)
+	}
+
+	const maxBytes = 90000
+	groups := groupChunksWithMaxBytes(chunks, 4000, maxBytes)
+	if len(groups) < 3 {
+		t.Fatalf("expected at least 3 groups for ~250KB input under 90KB cap, got %d", len(groups))
+	}
+
+	var got strings.Builder
+	for gi, g := range groups {
+		total := 0
+		for _, c := range g {
+			total += chunkByteSize(c)
+			got.WriteString(c.Text)
+		}
+		if total > maxBytes {
+			t.Errorf("group %d byte size %d exceeds cap %d", gi, total, maxBytes)
+		}
+	}
+	if got.String() != expected.String() {
+		t.Error("regrouped text did not preserve all original chunks in order")
+	}
+}
+
+func TestGroupChunksWithMaxBytes_SplitsOversizedUTF8Chunk(t *testing.T) {
+	// 120KB of 3-byte Chinese characters in a single chunk
+	text := strings.Repeat("因果推断", 10000)
+	chunks := []extract.Chunk{{Index: 0, Heading: "Intro", Text: text}}
+
+	const maxBytes = 30000
+	groups := groupChunksWithMaxBytes(chunks, 4000, maxBytes)
+	if len(groups) < 4 {
+		t.Fatalf("expected at least 4 groups for 120KB single chunk under 30KB cap, got %d", len(groups))
+	}
+
+	var rebuilt strings.Builder
+	for gi, g := range groups {
+		total := 0
+		for _, c := range g {
+			if !utf8.ValidString(c.Text) {
+				t.Fatalf("group %d produced invalid UTF-8 chunk", gi)
+			}
+			total += chunkByteSize(c)
+			rebuilt.WriteString(c.Text)
+		}
+		if total > maxBytes {
+			t.Errorf("group %d byte size %d exceeds cap %d", gi, total, maxBytes)
+		}
+	}
+	if rebuilt.String() != text {
+		t.Error("split UTF-8 chunk did not reconstruct original text")
+	}
+}
+
+func TestGroupChunksWithMaxBytes_ZeroMatchesLegacy(t *testing.T) {
+	chunks := make([]extract.Chunk, 20)
+	for i := range chunks {
+		chunks[i] = extract.Chunk{Index: i, Text: strings.Repeat("x", 1000)}
+	}
+
+	want := groupChunks(chunks, 4000)
+	got := groupChunksWithMaxBytes(chunks, 4000, 0)
+	if len(got) != len(want) {
+		t.Fatalf("group count = %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if len(got[i]) != len(want[i]) {
+			t.Errorf("group %d len = %d, want %d", i, len(got[i]), len(want[i]))
+		}
 	}
 }

@@ -119,126 +119,129 @@ func ReExtract(projectDir string, options ...ReExtractOption) (*CompileResult, e
 	embedder := embed.NewFromConfig(cfg)
 	chunkStore := memory.NewChunkStore(db)
 
-	// Pass 2: Concept extraction
 	extractModel := cfg.Models.Extract
 	if extractModel == "" {
 		extractModel = cfg.Models.Summarize
 	}
-
-	log.Info("Pass 2: extracting concepts", "from_summaries", len(summaries))
-	// ReExtract has no cancellation context of its own; --re-extract cancellation
-	// is a follow-up. Use a background context so the LLM calls still function.
-	concepts, err := ExtractConcepts(context.Background(), summaries, mf.Concepts, client, extractModel, cfg.Compiler.ExtractBatchSize, cfg.Compiler.ExtractMaxTokens, cfg.Compiler.MaxParallel, ro.prompts, cfg.Compiler.CompileTemperature())
-	if err != nil {
-		var pfe *PartialFailureError
-		if !errors.As(err, &pfe) {
-			return nil, fmt.Errorf("re-extract: concept extraction: %w", err)
-		}
-		// Partial failure (issue #166): count it, keep the surviving concepts.
-		result.Errors++
+	writeModel := cfg.Models.Write
+	if writeModel == "" {
+		writeModel = extractModel
 	}
-	// Evidence gate (#128): source-less concepts are suppressed entirely.
-	concepts, _ = filterLowEvidence(concepts, cfg.Compiler.MinConceptSourcesOrDefault())
-
-	// LLM curation pass (#167) — same seam as the other write paths; failure
-	// is advisory (count + proceed uncurated).
-	if curated, cerr := maybeCurateConcepts(context.Background(), client, extractModel, ro.prompts, concepts, mf, cfg); cerr != nil {
-		result.Errors++
-		log.Warn("concept curation failed — proceeding uncurated", "error", cerr)
-	} else {
-		concepts = curated
+	articleMaxTokens := cfg.Compiler.ArticleMaxTokens
+	if articleMaxTokens <= 0 {
+		articleMaxTokens = 4000
 	}
-	result.ConceptsExtracted = len(concepts)
+	relPatterns := ontology.RelationPatterns(mergedRels)
 
-	// Update manifest with concepts
-	for _, c := range concepts {
-		mf.AddConcept(c.Name, filepath.ToSlash(filepath.Join(cfg.Output, "concepts", c.Name+".md")), c.Sources, c.Aliases...)
-	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	guard := NewModelErrorGuard(cfg.Compiler.MaxConsecutiveModelErrorsOrDefault(), cancel)
 
-	// Pass 2b: LLM triple extraction (P3-2, opt-in). summariesCarryFrontmatter
-	// is true here: this path loads summary FILES from disk, so Summary holds
-	// the frontmatter and SourcePath is the summary's filename, not the source
-	// document.
-	touched, supersessions, _ := ExtractTriplesPass(context.Background(), ontStore, summaries, concepts, cfg, client, true, projectDir, mf, trust.NewStore(db), ro.prompts, nil, nil)
+	log.Info("Pass 2: extracting concepts serially", "from_summaries", len(summaries))
+	var touched []string
+	var allSupersessions []FunctionalSupersession
 
-	// Pass 3: Write articles
-	if len(concepts) > 0 {
-		writeModel := cfg.Models.Write
-		if writeModel == "" {
-			writeModel = extractModel
-		}
-		articleMaxTokens := cfg.Compiler.ArticleMaxTokens
-		if articleMaxTokens <= 0 {
-			articleMaxTokens = 4000
+	for _, sum := range summaries {
+		if guard.Tripped() {
+			return result, guard.Err()
 		}
 
-		relPatterns := ontology.RelationPatterns(mergedRels)
-		log.Info("Pass 3: writing articles", "concepts", len(concepts))
-		articles := WriteArticles(ArticleWriteOpts{
-			Temperature:            cfg.Compiler.CompileTemperature(),
-			Prompts:                ro.prompts,
-			ProjectDir:             projectDir,
-			OutputDir:              cfg.Output,
-			Client:                 client,
-			Model:                  writeModel,
-			MaxTokens:              articleMaxTokens,
-			MaxParallel:            cfg.Compiler.MaxParallel,
-			MemStore:               memStore,
-			VecStore:               vecStore,
-			OntStore:               ontStore,
-			ChunkStore:             chunkStore,
-			DB:                     db,
-			Embedder:               embedder,
-			UserTZ:                 cfg.Compiler.UserTimeLocation(),
-			ArticleFields:          cfg.Compiler.ArticleFields,
-			RelationPatterns:       relPatterns,
-			ChunkSize:              cfg.Search.ChunkSizeOrDefault(),
-			ChunkOverlap:           cfg.Search.ChunkOverlapOrDefault(),
-			Language:               cfg.Language,
-			AntiPatternPhrases:     cfg.Compiler.AntiPatternPhrasesOrDefault(),
-			MaxSourceContextTokens: cfg.Compiler.MaxSourceContextTokensOrDefault(),
-			AllConcepts:            manifestConceptRefs(mf.Concepts),
-		}, concepts)
+		single := []SummaryResult{sum}
+		docBase := mf.Clone()
+		concepts, err := extractConceptsWithGuard(ctx, single, mf.Concepts, client, extractModel, cfg.Compiler.ExtractBatchSize, cfg.Compiler.ExtractMaxTokens, cfg.Compiler.MaxParallel, ro.prompts, cfg.Compiler.CompileTemperature(), cfg.Language, guard)
+		if err != nil {
+			var pfe *PartialFailureError
+			if !errors.As(err, &pfe) {
+				if guard.Tripped() {
+					mf = docBase
+					return result, guard.Err()
+				}
+				return result, fmt.Errorf("re-extract: concept extraction (%s): %w", sum.SourcePath, err)
+			}
+			result.Errors++
+		}
+		if guard.Tripped() {
+			mf = docBase
+			return result, guard.Err()
+		}
 
-		for _, ar := range articles {
-			if ar.Error != nil {
-				result.Errors++
-			} else {
-				result.ArticlesWritten++
-				// concept.Name IS the entity id WriteArticles wrote; only
-				// successful articles produced a row.
-				touched = append(touched, ar.ConceptName)
+		// Evidence gate (#128): source-less concepts are suppressed entirely.
+		concepts, _ = filterLowEvidence(concepts, cfg.Compiler.MinConceptSourcesOrDefault())
+
+		// LLM curation pass (#167)
+		if curated, cerr := maybeCurateConcepts(ctx, client, extractModel, ro.prompts, concepts, mf, cfg); cerr != nil {
+			result.Errors++
+			log.Warn("concept curation failed — proceeding uncurated", "error", cerr)
+		} else {
+			concepts = curated
+		}
+		result.ConceptsExtracted += len(concepts)
+
+		for _, c := range concepts {
+			mf.AddConcept(c.Name, filepath.ToSlash(filepath.Join(cfg.Output, "concepts", c.Name+".md")), c.Sources, c.Aliases...)
+		}
+
+		// Pass 2b: LLM triple extraction (P3-2, opt-in).
+		docTouched, docSupersessions, _ := ExtractTriplesPass(ctx, ontStore, single, concepts, cfg, client, true, projectDir, mf, trust.NewStore(db), ro.prompts, nil, nil)
+		touched = append(touched, docTouched...)
+		allSupersessions = append(allSupersessions, docSupersessions...)
+
+		// Pass 3: Write articles for this document's extracted concepts.
+		if len(concepts) > 0 {
+			log.Info("Pass 3: writing articles", "source", sum.SourcePath, "concepts", len(concepts))
+			articles := WriteArticles(ArticleWriteOpts{
+				Ctx:                    ctx,
+				Temperature:            cfg.Compiler.CompileTemperature(),
+				Prompts:                ro.prompts,
+				ProjectDir:             projectDir,
+				OutputDir:              cfg.Output,
+				Client:                 client,
+				Model:                  writeModel,
+				MaxTokens:              articleMaxTokens,
+				MaxParallel:            cfg.Compiler.MaxParallel,
+				MemStore:               memStore,
+				VecStore:               vecStore,
+				OntStore:               ontStore,
+				ChunkStore:             chunkStore,
+				DB:                     db,
+				Embedder:               embedder,
+				UserTZ:                 cfg.Compiler.UserTimeLocation(),
+				ArticleFields:          cfg.Compiler.ArticleFields,
+				RelationPatterns:       relPatterns,
+				ChunkSize:              cfg.Search.ChunkSizeOrDefault(),
+				ChunkOverlap:           cfg.Search.ChunkOverlapOrDefault(),
+				Language:               cfg.Language,
+				AntiPatternPhrases:     cfg.Compiler.AntiPatternPhrasesOrDefault(),
+				MaxSourceContextTokens: cfg.Compiler.MaxSourceContextTokensOrDefault(),
+				AllConcepts:            manifestConceptRefs(mf.Concepts),
+				ModelErrors:            guard,
+			}, concepts)
+
+			for _, ar := range articles {
+				if ar.Error != nil {
+					result.Errors++
+				} else {
+					result.ArticlesWritten++
+					touched = append(touched, ar.ConceptName)
+				}
+			}
+			if guard.Tripped() {
+				mf = docBase
+				return result, guard.Err()
 			}
 		}
+
+		if err := manifest.MergeSave(context.Background(), filepath.Join(projectDir, ".manifest.json"), base, mf); err != nil {
+			return result, fmt.Errorf("re-extract: save manifest: %w", err)
+		}
+		base = mf.Clone()
 	}
 
-	// Pass 4: entity resolution (P3-3, opt-in). Placed after the Pass 3 block
-	// rather than deferred: unlike runFullPipeline this path has no early
-	// return between here and Pass 3, so one call covers both branches.
-	// ReExtract has no cancellation context of its own, matching the calls
-	// above.
+	// Pass 4: entity resolution (P3-3, opt-in) & community detection (P3-5)
 	ResolveEntitiesPass(context.Background(), ontStore, touched, cfg, client, embedder, ro.prompts)
-	// Second supersession trigger (P3-6): same pre-resolution hazard as the
-	// full pipeline — without it this path has no self-heal until a full
-	// compile.
-	runSupersessionSweep(ontStore, supersessions)
-
-	// Community detection (P3-5): runs last, on the final graph. The
-	// concrete store implements both interfaces.
+	runSupersessionSweep(ontStore, allSupersessions)
 	CommunitiesPass(context.Background(), projectDir, ontStore, ontStore, memStore, vecStore, embedder, cfg, client)
-
-	// Post-compile sweep: strip [[wikilinks]] pointing at concepts that don't
-	// exist on disk. Re-extract rewrites articles via Pass 3 and would
-	// otherwise leave phantom links in place — same problem the strip pass
-	// solves for the main Compile() path. Issue #94 (follow-up to #90).
 	MaybeStripBrokenWikilinks(projectDir, cfg.Output, cfg.Compiler.StripBrokenLinksEnabled(), memStore)
-
-	// Save manifest via reload-merge under the lock (D3) so a concurrent short
-	// writer is preserved. ReExtract has no cancellation context of its own
-	// (see the ExtractConcepts call above), so use a background context.
-	if err := manifest.MergeSave(context.Background(), filepath.Join(projectDir, ".manifest.json"), base, mf); err != nil {
-		return nil, fmt.Errorf("re-extract: save manifest: %w", err)
-	}
 
 	log.Info("re-extract complete", "concepts", result.ConceptsExtracted, "articles", result.ArticlesWritten, "errors", result.Errors)
 	return result, nil

@@ -47,7 +47,7 @@ func TestIndexRawSources_SkipsCompiledEntry(t *testing.T) {
 	}
 
 	// indexRawSources should skip adding a "src:" entry because a compiled entry exists
-	indexed := indexRawSources(projectDir, sources, memStore, items)
+	indexed := indexRawSources(projectDir, sources, memStore, items, nil)
 	if indexed != 1 {
 		t.Errorf("indexed = %d, want 1 (should count as indexed even when skipped)", indexed)
 	}
@@ -99,7 +99,7 @@ func TestIndexRawSources_IndexesNewSource(t *testing.T) {
 		{SourcePath: srcPath, FileType: "md"},
 	}
 
-	indexed := indexRawSources(projectDir, sources, memStore, items)
+	indexed := indexRawSources(projectDir, sources, memStore, items, nil)
 	if indexed != 1 {
 		t.Errorf("indexed = %d, want 1", indexed)
 	}
@@ -143,7 +143,7 @@ func TestIndexAndEmbedSources_ChunkLongSource(t *testing.T) {
 
 	sources := []CompileItem{{SourcePath: "raw/long.md", FileType: "article"}}
 
-	indexed, embedded := indexAndEmbedSources(context.Background(), dir, sources, memStore, vecStore, embedder, itemStore, nil, chunkStore, 800, 0, db)
+	indexed, embedded := indexAndEmbedSources(context.Background(), dir, sources, memStore, vecStore, embedder, itemStore, nil, chunkStore, 800, 0, db, nil)
 
 	if indexed != 1 {
 		t.Errorf("expected 1 indexed, got %d", indexed)
@@ -194,7 +194,7 @@ func TestIndexAndEmbedSources_ShortSource(t *testing.T) {
 	embedder := &mockEmbedder{embeddings: map[string][]float32{}}
 
 	sources := []CompileItem{{SourcePath: "raw/short.md", FileType: "article"}}
-	_, embedded := indexAndEmbedSources(context.Background(), dir, sources, memStore, vecStore, embedder, itemStore, nil, chunkStore, 800, 0, db)
+	_, embedded := indexAndEmbedSources(context.Background(), dir, sources, memStore, vecStore, embedder, itemStore, nil, chunkStore, 800, 0, db, nil)
 
 	if embedded != 1 {
 		t.Errorf("expected 1 embedded, got %d", embedded)
@@ -226,7 +226,7 @@ func TestIndexAndEmbedSources_EmptyText(t *testing.T) {
 	embedder := &mockEmbedder{embeddings: map[string][]float32{}}
 
 	sources := []CompileItem{{SourcePath: "raw/empty.md", FileType: "article"}}
-	_, embedded := indexAndEmbedSources(context.Background(), dir, sources, memStore, vecStore, embedder, itemStore, nil, chunkStore, 800, 0, db)
+	_, embedded := indexAndEmbedSources(context.Background(), dir, sources, memStore, vecStore, embedder, itemStore, nil, chunkStore, 800, 0, db, nil)
 
 	if embedded != 0 {
 		t.Errorf("expected 0 embedded for empty source, got %d", embedded)
@@ -252,7 +252,7 @@ func TestIndexAndEmbedSources_NilChunkStore(t *testing.T) {
 	embedder := &mockEmbedder{embeddings: map[string][]float32{}}
 
 	sources := []CompileItem{{SourcePath: "raw/doc.md", FileType: "article"}}
-	_, embedded := indexAndEmbedSources(context.Background(), dir, sources, memStore, vecStore, embedder, itemStore, nil, nil, 800, 0, nil)
+	_, embedded := indexAndEmbedSources(context.Background(), dir, sources, memStore, vecStore, embedder, itemStore, nil, nil, 800, 0, nil, nil)
 
 	if embedded != 1 {
 		t.Errorf("expected 1 embedded (legacy path), got %d", embedded)

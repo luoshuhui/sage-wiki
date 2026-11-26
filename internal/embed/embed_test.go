@@ -1,7 +1,9 @@
 package embed
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/xoai/sage-wiki/internal/llm"
+	sagelog "github.com/xoai/sage-wiki/internal/log"
 )
 
 func TestCascadeTier1(t *testing.T) {
@@ -534,5 +537,35 @@ func TestEmbedRejectsEmptyAndWhitespace(t *testing.T) {
 		if _, err := e.Embed(input); err == nil {
 			t.Errorf("Embed(%q): expected error for whitespace-only input, got nil", input)
 		}
+	}
+}
+
+func TestAPIEmbedder_DebugRequestLogs(t *testing.T) {
+	var buf bytes.Buffer
+	restore := sagelog.SetLoggerForTest(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	})))
+	defer restore()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{{"embedding": []float32{0.1, 0.2, 0.3}}},
+		})
+	}))
+	defer server.Close()
+
+	e := &APIEmbedder{provider: "openai", model: "text-embedding-3-small", apiKey: "sk-secret", baseURL: server.URL, dims: 3}
+	if _, err := e.Embed("hello world"); err != nil {
+		t.Fatalf("Embed: %v", err)
+	}
+
+	out := buf.String()
+	for _, want := range []string{"embed request start", "embed request done", "status=200", "duration="} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in debug logs:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "sk-secret") {
+		t.Errorf("API key leaked into debug logs:\n%s", out)
 	}
 }

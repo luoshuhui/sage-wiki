@@ -40,7 +40,7 @@ func TestCompile_LLMCurationFoldsAndGatesDrops(t *testing.T) {
 		switch {
 		case strings.Contains(lastMsg, "concept extraction system"):
 			content = `[{"name":"clean-fill-cover","aliases":[],"sources":["raw/article1.md"],"type":"concept"},` +
-				`{"name":"clean-soil-cover","aliases":[],"sources":["raw/article2.md"],"type":"concept"},` +
+				`{"name":"clean-soil-cover","aliases":[],"sources":["raw/article1.md"],"type":"concept"},` +
 				`{"name":"appendix-f","aliases":[],"sources":["raw/article1.md"],"type":"concept"}]`
 		case strings.Contains(lastMsg, "concept curation system"):
 			// The curation call: fold the restatement into its sibling
@@ -106,9 +106,6 @@ compiler:
 		curatePrompts = nil
 		articleNames = nil
 		mu.Unlock()
-
-		os.WriteFile(filepath.Join(dir, "raw", "article2.md"),
-			[]byte("# Clean Soil Cover\n\nThe clean soil cover caps the stockpile area."), 0644)
 
 		result, err := Compile(dir, CompileOpts{})
 		if err != nil {

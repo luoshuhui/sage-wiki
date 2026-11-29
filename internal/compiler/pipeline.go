@@ -515,17 +515,28 @@ func Compile(projectDir string, opts CompileOpts) (result *CompileResult, err er
 	// Handle removed sources — detect orphans BEFORE removing from manifest
 	handleRemovedSources(projectDir, run.diff.Removed, run.mf, run.memStore, run.vecStore, run.pipelineOntStore, run.opts.Prune)
 
-	// SPEC-04: drop removed sources' compile keys AND their pass flags — a
-	// re-added doc recompiles via R0 (verdict `compile: incomplete (resume)`,
-	// never adopted/skipped; flags reset is what makes the spec's re-add
-	// promise true and what distinguishes it from an upgrade-time empty-key
-	// row, which ADOPTS).
+	// SPEC-04: drop removed sources' compile keys AND their pass flags — or
+	// delete their queue row outright once removed from the manifest (matching
+	// worker_cycle.go) so pruned/non-orphan removals don't leave ghost failed
+	// items in compile_items. Deferred sole-source orphans stay in the queue
+	// with cleared key+flags so a re-added file compiles fresh.
+	var deletable []string
 	for _, removedPath := range run.diff.Removed {
+		if _, stillKnown := run.mf.Sources[removedPath]; !stillKnown {
+			removeStageConcepts(projectDir, removedPath)
+			deletable = append(deletable, removedPath)
+			continue
+		}
 		if err := run.itemStore.ClearCompileKey(removedPath); err != nil {
 			log.Warn("clear compile key failed", "path", removedPath, "error", err)
 		}
 		if err := run.itemStore.InvalidatePasses(removedPath); err != nil {
 			log.Warn("invalidate passes on removal failed", "path", removedPath, "error", err)
+		}
+	}
+	if len(deletable) > 0 {
+		if err := run.itemStore.DeleteByPaths(deletable); err != nil {
+			log.Warn("delete removed compile items failed", "error", err)
 		}
 	}
 

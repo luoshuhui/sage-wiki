@@ -1,12 +1,12 @@
 # sage-wiki 本地定制修改记录
 
-日期：2026-11-25（最后更新：2026-11-26）  
+日期：2026-11-25（最后更新：2026-11-29）  
 源码仓库：`/Users/luoshuhui/工程/sage-wiki`  
-二进制安装路径：`/Users/luoshuhui/bin/sage-wiki`（带 `-tags webui` 构建，34,046,882 字节）
+二进制安装路径：`/Users/luoshuhui/bin/sage-wiki`（带 `-tags webui` 构建，34,047,058 字节）
 
 ## 概述
 
-本次基于 `sage-wiki` 本地仓库共修改 44 个已跟踪文件（`+1582 / -556` 行）、新增 10 个未跟踪源码/测试/脚本/锁文件（`cmd/sage-wiki/lint_pipeline.go`、`cmd/sage-wiki/lint_pipeline_test.go`、`internal/compiler/model_errors.go`、`internal/compiler/pipeline_lint.go`、`internal/compiler/pipeline_lint_test.go`、`internal/compiler/pipeline_serial.go`、`internal/compiler/pipeline_serial_test.go`、`internal/extract/epub_test.go`、`scripts/pipeline_lint.py`、`web/pnpm-lock.yaml`），并同步更新了个人知识库配置 `/Users/luoshuhui/Documents/sage-wiki/Science/config.yaml`。核心解决以下 9 个问题：
+第一阶段改动已合入本地提交 `4d8d42e`（共 44 个已跟踪文件 `+1582 / -556` 行及 10 个新增文件）；在此基础上于 2026-11-27 ~ 2026-11-29 新增修改 26 个已跟踪文件（含本记录文档，累计 `+826 / -79` 行），并同步规范了 `/Users/luoshuhui/Documents/sage-wiki/Science/.manifest.json` 历史清单路径及配置文件 `/Users/luoshuhui/Documents/sage-wiki/Science/config.yaml`。核心解决以下 18 个问题：
 
 1. 修复真实 EPUB 电子书无法提取文本的 Bug。
 2. 遍历与监听源目录时自动跳过 `.cache`、`.git` 等隐藏子目录。
@@ -17,6 +17,15 @@
 7. 新增 `sage-wiki lint pipeline` 指令与独立巡检脚本 `scripts/pipeline_lint.py`，支持扫描处理节点异常/遗漏并由用户交互选择定点重置与重跑。
 8. 使 `language` 配置同时作用于提取阶段生成的概念文件名（支持中文/Unicode 概念标识符及标点清洗）。
 9. 新增 `compiler.max_consecutive_model_errors`（默认 `3`），连续模型调用失败达到阈值时立即熔断退出编译，避免在故障期间继续消耗后续文档配额。
+10. 在 Pass 2 概念提取后将 LLM 擅自改写的 `sources` 路径（删前缀、改标点或翻译书名）统一规范化回批次真实 `SourcePath`，避免 `lint pipeline` 误判 `zero_concepts_extracted`。
+11. 为 `CompletenessPass` 兼容 `[[目标|显示名]]` 别名双链语法并启用 `--fix` 自动脱链（同步更新 FTS）。
+12. 修复 `sage-wiki compile --prune`（及非孤儿删除源场景）未清理 `compile_items` 队列行导致已删文件残留幽灵 `failed` 项的 Bug。
+13. 修复 `DedupCache.Seed` 查询本地向量库时遗漏 `concept:` 前缀的问题，避免单文件串行模式下每本书 Pass 2 重复全量请求 Embedding API。
+14. 修复 `sage-wiki lint pipeline` 误报合法 Pass 2 阶段断点，并新增已删除源文件残留队列行（`missing_source_file`）的检出与清理能力。
+15. 对齐 `compile` 串行模式与 `serve` Worker 的 Tier 3 队列项处理（非 `diff` 来源只要磁盘文件存在直接构造 `SourceInfo` 执行）。
+16. 为 `serve --ui` 接入工作区排他锁（`engine.AcquireWorkspaceLock`），防止同一工作区误启多实例冲突。
+17. 补齐 `ModelErrorGuard` 对摘要/去重/文章 Embedding 与 LLM curation 的覆盖，并在 `serve --ui` 后台编译产出文章后自动运行断链清理。
+18. 新增 `compiler.summary_chunk_min_tokens`（默认 `1000`）配置项，并打通 Pass 1 分组摘要/合成、Pass 2 与 Pass 3 的实时细粒度进度上报。
 
 ---
 
@@ -137,15 +146,67 @@
 - **`scripts/determinism-allowlist.txt`**
   - 同步更新 `internal/compiler/worker_cycle.go`、`write.go`、`concepts.go`、`pipeline.go`、`fullpipeline.go` 因代码演进产生的行号偏移。
 - **`internal/compiler/testdata/compile_snapshot_golden.json`**
-  - 使用 `SAGE_CHARACTERIZATION_RECORD=1 SAGE_CHARACTERIZATION_FORCE=1` 重录单文件串行流水线顺序下的确定性快照基线（`TestCharacterization_CompileSnapshotDeterministic`）。
+  - 使用 `SAGE_CHARACTERIZATION_RECORD=1 SAGE_CHARACTERIZATION_FORCE=1` 重录单文件串行流水线及 Pass 2 来源路径规范化下的确定性快照基线（`TestCharacterization_CompileSnapshotDeterministic`）。
+
+### 十一、Pass 2 概念来源路径规范化（2026-11-27 新增）
+
+- **`internal/compiler/concepts.go`**
+  - 新增 `normalizeExtractedSources` 与 `looseSourceKey`，在 `extractConceptsWithGuard` 解析每个批次的 JSON 输出后，通过精确路径 -> 文件名 -> 宽松标点与空白归一化键 -> 单文档批次唯一路径四级回溯，将 LLM 截断前缀、改写全半角标点或翻译书名导致的 `c.Sources` 偏差还原为真实的 `item.SourcePath` 并去重。
+  - 若原始 `c.Sources` 为空切片则保持为空，确保 `filterLowEvidence` 证据门控继续拦截无来源概念。
+- **`internal/compiler/concepts_test.go`**
+  - 新增 `TestExtractConcepts_NormalizesRewrittenSources`，覆盖相对路径截断、`./` 前缀篡改、冒号转换、中文翻译书名及空来源保留行为。
+
+### 十二、断链自动修复与别名双链兼容（2026-11-27 新增）
+
+- **`internal/compiler/write.go`、`internal/compiler/strip_links_test.go`**
+  - 更新 `StripBrokenWikilinks` 以 `strings.Cut(inner, "|")` 解析 `[[目标|显示名]]` 语法：目标文章存在时原样保留整条双链；目标不存在时脱链并优先保留非空 `显示名`（无别名时退回 `目标`）。
+  - 新增 `TestStripBrokenWikilinks_AliasSyntax`。
+- **`internal/linter/passes.go`、`internal/linter/linter_test.go`**
+  - 更新 `CompletenessPass.Run` 按 `[[目标|显示名]]` 中的目标概念校验是否存在对应文章，避免合法别名双链误报。
+  - 将 `CompletenessPass.CanAutoFix()` 设为 `true` 并实现 `Fix`，在 `findings` 非空时调用 `compiler.StripBrokenWikilinks` 脱链并同步更新 FTS（当 `ctx.DB != nil` 时传入 `memory.NewStore(ctx.DB)`）。
+  - 新增 `TestCompletenessPass_AliasAndAutoFix`。
+
+### 十三、已删除源文件的 `compile_items` 队列清理修复（2026-11-28 新增）
+
+- **`internal/compiler/pipeline.go`、`internal/compiler/pipeline_serial_test.go`**
+  - 在 `Compile()` 调用 `handleRemovedSources(...)` 之后，检查已从 `run.mf.Sources` 移除的路径：同步调用 `removeStageConcepts` 并收集至 `deletable`，再通过 `run.itemStore.DeleteByPaths(deletable)` 彻底删除 `compile_items` 中对应的队列记录（与 `worker_cycle.go` 行为对齐），防止后续 `serve` 启动时反复认领已删文件直至标为 `failed`。
+  - 对因 `prune=false` 且触发 sole-source orphan 保护而仍保留在 `run.mf.Sources` 的文档，维持原有 `ClearCompileKey` + `InvalidatePasses` 不删行逻辑。
+  - 在 `internal/compiler/pipeline_serial_test.go` 新增 `TestCompile_PruneDeletesRemovedCompileItemRow` 验证 `--prune` 后队列行被清理且 Worker 周期无幽灵认领或失败项。
+  - 同步更新 `scripts/determinism-allowlist.txt` 中 `pipeline.go` 偏移行号并重录 `internal/compiler/testdata/compile_snapshot_golden.json`。
+
+### 十四、`DedupCache.Seed` 概念向量缓存前缀修复（2026-11-29 新增）
+
+- **`internal/compiler/dedup.go`、`internal/compiler/dedup_test.go`**
+  - `DedupCache.Seed` 读取 `dc.vecStore` 时优先查询 `"concept:" + name`（与 `vec_entries` 实际存储键对齐），仅在未命中（`err == nil && vec == nil`）时回退裸键 `name`，保留既有 DB 报错有界告警与 API 降级逻辑。
+  - 在 `internal/compiler/dedup_test.go` 新增 `TestDedupCache_Seed_PrefersConceptPrefixedVector` 验证带 `concept:` 前缀与裸键的缓存均可零 API 调用命中。
+
+### 十五、全面体检修复：巡检补强、工作区锁、全链路熔断与细粒度进度（2026-11-29 新增）
+
+- **巡检逻辑修复（`internal/compiler/pipeline_lint.go`、`pipeline_lint_test.go`、`cmd/sage-wiki/lint_pipeline.go`）**
+  - 在 `inspectCompileItem` 中校验磁盘源文件是否存在：对已删除源文件的残留队列行标记 `missing_source_file` 与 `DeleteQueueItem: true`，在 `RepairPipelineIssues` 中通过 `itemStore.DeleteByPaths` 直接清理并统计 `DeletedCount`。
+  - 检查 `pass_extracted=1` 且 `pass_written=0` 时先核查 `loadStageConcepts`，不再将合法的 Pass 2 阶段断点误判为 `zero_concepts_extracted`。
+  - 新增 `TestLintPipeline_RespectsStageConceptsAndDeletesGhostRows`。
+- **串行回退对齐（`internal/compiler/pipeline_serial.go`）**
+  - Tier 3 认领到的队列项若不在 `diffSourcesByPath` 中但磁盘文件仍存在，直接基于 `CompileItem` 构造 `SourceInfo` 执行（与 `worker_cycle.go` 对齐）。
+- **`serve --ui` 工作区排他锁（`pkg/engine/lock.go`、`pkg/engine/lock_test.go`、`cmd/sage-wiki/main.go`）**
+  - 导出 `engine.AcquireWorkspaceLock(dir)`；`serve --ui` 在启动 `reconcileStartup` 前获取 `.sage/engine.lock`，与 `compile`、`serve --addr` 及其他 `serve --ui` 实例严格互斥，并新增 `TestAcquireWorkspaceLock_BlocksConcurrentWriter`。
+- **全链路熔断补齐与后台自动脱链（`internal/compiler/dedup.go`、`fullpipeline.go`、`write.go`、`worker_cycle.go`）**
+  - 为 `DedupCache` 增加 `SetModelErrorGuard`，并将 `ModelErrorGuard` 补齐接入 Pass 1 摘要 Embedding、Pass 2 去重 Embedding 与 `maybeCurateConcepts`、以及 Pass 3 文章正文与分块 Embedding（保留 `isIgnoredAutoEmbedError` 忽略策略）。
+  - 在 `worker_cycle.go` 完成产出文章的 Tier 3 周期后自动调用 `MaybeStripBrokenWikilinks`，消除 `serve --ui` 留下的断链。
+- **分组摘要预算配置化与 Pass 1/2/3 实时进度（`internal/config/config.go`、`compilekey.go`、`summarize.go`、`summarize_test.go`、`fullpipeline.go`、`write.go`）**
+  - 新增 `compiler.summary_chunk_min_tokens`（`SummaryChunkMinTokensOrDefault()` 默认 `1000`，同步登记于 `compilekey.go` 白名单），使分组摘要最小输出预算可配置。
+  - 透传 `Progress` 至 `summarizeChunks`、`synthesizeHierarchicalWithProgress`、`fullpipeline.go` Pass 2 及 `write.go` Pass 3，实时上报 `<书名> (group x/y)`、`<书名> (synthesizing N summaries)`、Pass 2 文档名与 Pass 3 概念名。
+  - 新增 `TestSummarize_CustomChunkMinTokensAndProgress` 并同步更新 `scripts/determinism-allowlist.txt` 中偏移行号。
 
 ---
 
-## 仓库外项目配置修改
+## 仓库外项目配置与清单修复
 
 - **`/Users/luoshuhui/Documents/sage-wiki/Science/config.yaml`**
   - 在 `compiler:` 下新增 `summary_group_max_bytes: 90000`（~90 KB，适配 `gemini-web2api` 128 KB 协议请求上限）。
   - 在 `serve:` 下新增 `worker: { claim_limit: 1 }`，开启严格单文档串行编译。
+- **`/Users/luoshuhui/Documents/sage-wiki/Science/.manifest.json`（2026-11-27 修正）**
+  - 无损规范化 30 个由历史 Pass 2 写入的非标准 `concepts[*].sources` 字符串（共涉及 283 个概念条目），映射后非规范来源引用降为 0；并执行 `sage-wiki lint --pass completeness --fix` 清理全部 31 处断链（同时完整保留 `贝叶斯方法.md` 中的 `[[共轭性质|共轭先验]]`）。
 
 ---
 
@@ -165,10 +226,10 @@ and rm -f ./sage-wiki
 
 ### 2. 测试与检查结果
 
-- `CGO_ENABLED=0 go test -count=1 ./internal/config/... ./internal/compiler/... ./internal/serve/... ./cmd/sage-wiki/...`（2026-11-26 最新验证）：4 个包全量测试（含 `TestCharacterization_CompileSnapshotDeterministic`）全部通过，无跳过。
+- `CGO_ENABLED=0 go test -count=1 ./pkg/engine/... ./internal/config/... ./internal/compiler/... ./internal/serve/... ./internal/linter/... ./cmd/sage-wiki/...`（2026-11-29 最新验证）：6 个核心包全量测试全部通过，无跳过。
 - 前期涉及包测试（`./internal/extract/...`、`./internal/embed/...`、`./internal/llm/...`、`./internal/web/...`、`./internal/pathsafe/...`、`./internal/prompts/...`）均在对应代码修改后验证通过。
-- `bash scripts/check-determinism.sh`（2026-11-26 最新验证）：输出 `check-determinism: OK`。
-- `/Users/luoshuhui/bin/sage-wiki --version`（2026-11-26 最新验证）：输出 `sage-wiki version dev`。
+- `CGO_ENABLED=0 go vet ./...` 与 `bash scripts/check-determinism.sh`（2026-11-29 最新验证）：全部通过（`check-determinism: OK`）。
+- `/Users/luoshuhui/bin/sage-wiki --version`（2026-11-29 最新验证）：输出 `sage-wiki version dev`。
 - 真实 EPUB 提取实测：`Concepts of Modern Mathematics.epub` 提取 518,848 字符，`Causality： models, reasoning, and inference.epub` 提取 1,301,499 字符。
 
 ### 3. 常用运行与排查命令
@@ -177,9 +238,10 @@ and rm -f ./sage-wiki
 # 推荐启动方式（带 Web UI + 逐请求 DEBUG 日志 + 留存日志文件）
 sage-wiki -vv serve --ui 2>&1 | tee -a sage-wiki.log
 
-# 巡检并交互式修复异常流水线节点
+# 巡检并交互式修复异常流水线节点 / 清理文章断链
 sage-wiki lint pipeline --dry-run
 sage-wiki lint pipeline
+sage-wiki lint --pass completeness --fix
 
 # 实时查看编译队列与阶段状态
 curl -s http://127.0.0.1:3333/api/compile/status

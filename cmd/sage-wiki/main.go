@@ -700,6 +700,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 		return runServeMulti(cmd, wsRoot, addr)
 	}
 
+	addr, _ := cmd.Flags().GetString("addr")
+	uiEarly, _ := cmd.Flags().GetBool("ui")
+	if uiEarly && !useHTTPMode(addr, cmd.Flags().Changed("transport"), uiEarly) {
+		unlock, lockErr := engine.AcquireWorkspaceLock(dir)
+		if lockErr != nil {
+			return fmt.Errorf("serve --ui: workspace %s is already in use by another sage-wiki process: %w", dir, lockErr)
+		}
+		defer unlock()
+	}
+
 	// Heal any file<->DB drift once at server start, before either server is
 	// built (D5). Doing it here — not inside mcp.NewServer and web.NewWebServer —
 	// means `serve --ui` (which builds both) still reconciles exactly once.
@@ -707,10 +717,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// HTTP mode (SPEC-02): --addr set, OR bare `serve` with no --transport
 	// and no --ui. Takes the workspace lock; REST + streamable MCP +
-	// metrics on one listener. --transport stdio|sse and --ui keep the
-	// pre-existing lock-free behavior.
-	addr, _ := cmd.Flags().GetString("addr")
-	uiEarly, _ := cmd.Flags().GetBool("ui")
+	// metrics on one listener. --transport stdio|sse keep the
+	// pre-existing lock-free behavior; --ui holds the workspace lock above.
 	if useHTTPMode(addr, cmd.Flags().Changed("transport"), uiEarly) {
 		if addr == "" {
 			addr = "127.0.0.1:8484"

@@ -44,6 +44,21 @@ func acquireLock(dir string) (*workspaceLock, error) {
 	return acquirePlatformLock(dir)
 }
 
+// AcquireWorkspaceLock acquires the exclusive workspace write lock for dir and
+// returns a release callback. Long-lived writer surfaces (such as `serve --ui`)
+// hold this lock so concurrent processes cannot mutate the same workspace.
+func AcquireWorkspaceLock(dir string) (func() error, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	l, err := acquireLock(abs)
+	if err != nil {
+		return nil, err
+	}
+	return l.release, nil
+}
+
 func (l *workspaceLock) release() error {
 	if l == nil || l.held == nil {
 		return nil

@@ -174,9 +174,21 @@ func runTiersSerial(projectDir string, run *compileRun, cliToken string, wc work
 		if need3 && !docFailed && parentCtx.Err() == nil && !guard.Tripped() {
 			src, inDiff := diffSourcesByPath[target.SourcePath]
 			if !inDiff {
-				stopHB()
-				deferred = append(deferred, deferredRelease{item: target, token: docToken, errored: false})
-				continue
+				if _, statErr := os.Stat(resolveSourcePath(projectDir, target.SourcePath)); statErr != nil {
+					stopHB()
+					deferred = append(deferred, deferredRelease{item: target, token: docToken, errored: false})
+					continue
+				}
+				srcType := target.FileType
+				if srcType == "" {
+					srcType = TypeForFile(projectDir, target.SourcePath, cfg)
+				}
+				src = SourceInfo{
+					Path: target.SourcePath,
+					Hash: target.Hash,
+					Type: srcType,
+					Size: target.SizeBytes,
+				}
 			}
 
 			run.toProcess = append(run.toProcess, src)

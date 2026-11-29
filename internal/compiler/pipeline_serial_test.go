@@ -546,3 +546,59 @@ func TestWorker_ModelErrorThresholdHaltsRun(t *testing.T) {
 		}
 	}
 }
+
+func TestCompile_PruneDeletesRemovedCompileItemRow(t *testing.T) {
+	dir, _ := setupSerialCompileProject(t, "")
+	if _, err := Compile(dir, CompileOpts{}); err != nil {
+		t.Fatalf("initial Compile: %v", err)
+	}
+
+	if err := os.Remove(filepath.Join(dir, "raw", "b.md")); err != nil {
+		t.Fatalf("remove raw/b.md: %v", err)
+	}
+	res, err := Compile(dir, CompileOpts{Prune: true})
+	if err != nil {
+		t.Fatalf("Compile --prune: %v", err)
+	}
+	if res.Removed != 1 {
+		t.Fatalf("Removed = %d, want 1", res.Removed)
+	}
+
+	mf, err := manifest.Load(filepath.Join(dir, ".manifest.json"))
+	if err != nil {
+		t.Fatalf("manifest.Load: %v", err)
+	}
+	if _, ok := mf.Sources["raw/b.md"]; ok {
+		t.Fatal("raw/b.md should be removed from manifest after --prune")
+	}
+
+	db, err := storage.Open(filepath.Join(dir, ".sage", "wiki.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer db.Close()
+
+	items := NewCompileItemStore(db, config.NowUTC)
+	if got, err := items.GetByPath("raw/b.md"); err != nil {
+		t.Fatalf("GetByPath: %v", err)
+	} else if got != nil {
+		t.Fatalf("expected raw/b.md row deleted from compile_items after --prune, got %+v", got)
+	}
+
+	tb := newTestBackend(db)
+	w := NewWorkerForServe(dir, tb, NewCompileCoordinator(), NewProgress(), config.WorkerConfig{})
+	worked, err := w.cycle(context.Background())
+	if err != nil {
+		t.Fatalf("worker cycle after prune: %v", err)
+	}
+	if worked {
+		t.Fatal("expected idle worker cycle with no ghost work after --prune")
+	}
+	st, err := items.Stats()
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if st.ByStatus["failed"] != 0 || st.ByStatus["done"] != 1 {
+		t.Fatalf("unexpected status counts after prune: %v", st.ByStatus)
+	}
+}

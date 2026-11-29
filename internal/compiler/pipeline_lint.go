@@ -50,6 +50,7 @@ type PipelineFinding struct {
 	Issues               []PipelineIssue `json:"issues"`
 	ResetPasses          []string        `json:"reset_passes"`
 	RemoveManifestSource bool            `json:"remove_manifest_source,omitempty"`
+	DeleteQueueItem      bool            `json:"delete_queue_item,omitempty"`
 }
 
 // PipelineLintReport summarizes pipeline health across all tracked sources.
@@ -72,6 +73,7 @@ type RepairOpts struct {
 type PipelineRepairResult struct {
 	SelectedCount      int      `json:"selected_count"`
 	ResetCount         int      `json:"reset_count"`
+	DeletedCount       int      `json:"deleted_count,omitempty"`
 	Indexed            int      `json:"indexed"`
 	Embedded           int      `json:"embedded"`
 	Summarized         int      `json:"summarized"`
@@ -160,11 +162,6 @@ func LintPipelineWithConfig(projectDir, cfgPath string) (*PipelineLintReport, er
 	}
 
 	for _, it := range items {
-		absSrc := resolveSourcePath(projectDir, it.SourcePath)
-		if _, err := os.Stat(absSrc); err != nil {
-			continue
-		}
-
 		f := inspectCompileItem(projectDir, cfg.Output, namingMode, roots, now, &it, mf, indexedIDs, vecDocIDs, vecEntryIDs, conceptsBySource, hasEmbedder)
 		if len(f.Issues) > 0 {
 			report.Findings = append(report.Findings, f)
@@ -213,6 +210,13 @@ func inspectCompileItem(
 		} else {
 			addIssue("stale_lease", "status=leased 但租约已过期或缺少 lease_until", unfinishedTierPasses(it)...)
 		}
+	}
+
+	if _, statErr := os.Stat(resolveSourcePath(projectDir, it.SourcePath)); os.IsNotExist(statErr) {
+		addIssue("missing_source_file", "磁盘源文件已不存在，属于残留队列项")
+		f.DeleteQueueItem = true
+		f.Issues = issues
+		return f
 	}
 
 	if it.Status == "failed" {
@@ -268,7 +272,11 @@ func inspectCompileItem(
 		}
 
 		if it.PassExtracted || it.Status == "done" {
-			if !inMF || (len(srcEntry.ConceptsProduced) == 0 && len(srcConcepts) == 0) {
+			hasStage := false
+			if !it.PassWritten && it.Status != "done" {
+				_, hasStage = loadStageConcepts(projectDir, it.SourcePath, it.Hash)
+			}
+			if !hasStage && (!inMF || (len(srcEntry.ConceptsProduced) == 0 && len(srcConcepts) == 0)) {
 				addIssue("zero_concepts_extracted", "Pass 2 未提取出任何概念 (0 concepts)", "extracted", "written")
 				f.RemoveManifestSource = true
 			}
@@ -350,6 +358,7 @@ func RepairPipelineIssues(ctx context.Context, projectDir string, selected []Pip
 	now := time.Now().UTC()
 
 	var targets []PipelineFinding
+	var deletePaths []string
 	var manifestCleanPaths []string
 	var targetPaths []string
 	seenTarget := make(map[string]bool, len(selected))
@@ -370,11 +379,26 @@ func RepairPipelineIssues(ctx context.Context, projectDir string, selected []Pip
 			continue
 		}
 		seenTarget[f.SourcePath] = true
+		if f.DeleteQueueItem {
+			deletePaths = append(deletePaths, f.SourcePath)
+			continue
+		}
 		targets = append(targets, f)
 		targetPaths = append(targetPaths, f.SourcePath)
 		if f.RemoveManifestSource {
 			manifestCleanPaths = append(manifestCleanPaths, f.SourcePath)
 		}
+	}
+
+	if len(deletePaths) > 0 {
+		for _, p := range deletePaths {
+			removeStageConcepts(projectDir, p)
+		}
+		if err := itemStore.DeleteByPaths(deletePaths); err != nil {
+			return nil, fmt.Errorf("pipeline repair: delete missing source items: %w", err)
+		}
+		res.DeletedCount = len(deletePaths)
+		res.UpdatedPaths = append(res.UpdatedPaths, deletePaths...)
 	}
 
 	if len(targets) == 0 {

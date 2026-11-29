@@ -12,7 +12,9 @@ import (
 
 	"github.com/xoai/sage-wiki/internal/compiler"
 	"github.com/xoai/sage-wiki/internal/config"
+	"github.com/xoai/sage-wiki/internal/memory"
 	"github.com/xoai/sage-wiki/internal/ontology"
+	"github.com/xoai/sage-wiki/internal/store"
 	"github.com/xoai/sage-wiki/internal/vectors"
 )
 
@@ -20,9 +22,19 @@ import (
 
 type CompletenessPass struct{}
 
-func (p *CompletenessPass) Name() string                          { return "completeness" }
-func (p *CompletenessPass) CanAutoFix() bool                      { return false }
-func (p *CompletenessPass) Fix(_ *LintContext, _ []Finding) error { return nil }
+func (p *CompletenessPass) Name() string     { return "completeness" }
+func (p *CompletenessPass) CanAutoFix() bool { return true }
+func (p *CompletenessPass) Fix(ctx *LintContext, findings []Finding) error {
+	if len(findings) == 0 {
+		return nil
+	}
+	var memStore store.EntryStore
+	if ctx.DB != nil {
+		memStore = memory.NewStore(ctx.DB)
+	}
+	_, err := compiler.StripBrokenWikilinks(ctx.ProjectDir, ctx.OutputDir, memStore)
+	return err
+}
 
 func (p *CompletenessPass) Run(ctx *LintContext) ([]Finding, error) {
 	var findings []Finding
@@ -52,13 +64,14 @@ func (p *CompletenessPass) Run(ctx *LintContext) ([]Finding, error) {
 
 		matches := linkRe.FindAllStringSubmatch(string(data), -1)
 		for _, m := range matches {
-			linkTarget := m[1]
+			linkTarget, _, _ := strings.Cut(m[1], "|")
+			linkTarget = strings.TrimSpace(linkTarget)
 			if !existingFiles[linkTarget] {
 				findings = append(findings, Finding{
 					Pass:     "completeness",
 					Severity: SevWarning,
 					Path:     filepath.ToSlash(filepath.Join(ctx.OutputDir, "concepts", e.Name())),
-					Message:  fmt.Sprintf("broken [[%s]] — no article exists", linkTarget),
+					Message:  fmt.Sprintf("broken [[%s]] — no article exists", m[1]),
 				})
 			}
 		}

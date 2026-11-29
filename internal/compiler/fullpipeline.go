@@ -225,10 +225,12 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		OutputDir:       cfg.Output,
 		Sources:         sources,
 		Client:          client,
-		Model:           model,
-		MaxTokens:            maxTokens,
-		SummaryGroupMaxBytes: cfg.Compiler.SummaryGroupMaxBytes,
-		MaxParallel:          cfg.Compiler.MaxParallel,
+		Model:                 model,
+		MaxTokens:             maxTokens,
+		SummaryGroupMaxBytes:  cfg.Compiler.SummaryGroupMaxBytes,
+		SummaryChunkMinTokens: cfg.Compiler.SummaryChunkMinTokensOrDefault(),
+		MaxParallel:           cfg.Compiler.MaxParallel,
+		Progress:              progress,
 		UserTZ:          cfg.Compiler.UserTimeLocation(),
 		Language:        cfg.Language,
 		Backpressure:    opts.Backpressure,
@@ -291,12 +293,18 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		sourcedate.RecordForSource(opts.MemStore, opts.ProjectDir, sr.SourcePath, mf.Sources[sr.SourcePath].AddedAt)
 
 		// Generate embedding
-		if opts.Embedder != nil {
+		if opts.Embedder != nil && (opts.ModelErrors == nil || !opts.ModelErrors.Tripped()) {
 			vec, err := opts.Embedder.Embed(sr.Summary)
 			if err != nil {
+				if opts.ModelErrors != nil && !isIgnoredAutoEmbedError(cfg, err) {
+					opts.ModelErrors.RecordError(err)
+				}
 				log.Warn("embedding failed", "source", sr.SourcePath, "error", err)
 				result.EmbedErrors++
 			} else {
+				if opts.ModelErrors != nil {
+					opts.ModelErrors.RecordSuccess()
+				}
 				opts.VecStore.Upsert(sr.SourcePath, vec)
 			}
 		}
@@ -345,6 +353,9 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		extCacheID, _ = client.SetupCache("You are an expert knowledge organizer. Extract structured concepts from source summaries.", extractModel)
 	}
 	progress.StartPhase("Pass 2: Extract concepts", len(successfulSummaries))
+	if len(successfulSummaries) == 1 {
+		progress.ItemStart(filepath.Base(successfulSummaries[0].SourcePath))
+	}
 	var concepts []ExtractedConcept
 	var err error
 	reusedConcepts := false
@@ -404,15 +415,26 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		// Embedding-based deduplication (if embedder available and strategy != "llm")
 		if opts.Embedder != nil && cfg.Compiler.DedupStrategy != "llm" {
 			dc := NewDedupCache(opts.Embedder, opts.VecStore, cfg.Compiler.DedupThreshold)
+			dc.SetModelErrorGuard(cfg, opts.ModelErrors)
 
 			// Seed with existing concepts (SPEC-04 D1: sorted — seed order must
 			// not depend on map iteration)
 			dc.Seed(sortedConceptNames(mf.Concepts))
+			if opts.ModelErrors != nil && opts.ModelErrors.Tripped() {
+				progress.EndPhase()
+				client.TeardownCache(extCacheID)
+				return result
+			}
 
 			// Check new concepts for duplicates
 			var dedupedConcepts []ExtractedConcept
 			merged := 0
 			for _, c := range concepts {
+				if opts.ModelErrors != nil && opts.ModelErrors.Tripped() {
+					progress.EndPhase()
+					client.TeardownCache(extCacheID)
+					return result
+				}
 				match, score, vec := dc.CheckDuplicate(c.Name)
 				if match != "" {
 					// WARN, not INFO (issue #164): an auto-merge deletes a concept
@@ -447,9 +469,20 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		// the embedding dedup above. Runs at the same seam on all three write
 		// paths. Failure is advisory: count it and proceed uncurated.
 		if curated, cerr := maybeCurateConcepts(orBackground(opts.Ctx), client, extractModel, opts.Prompts, concepts, mf, cfg); cerr != nil {
+			if opts.ModelErrors != nil && !errors.Is(cerr, context.Canceled) {
+				opts.ModelErrors.RecordError(cerr)
+			}
 			result.Errors++
 			log.Warn("concept curation failed — proceeding uncurated", "error", cerr)
+			if opts.ModelErrors != nil && opts.ModelErrors.Tripped() {
+				progress.EndPhase()
+				client.TeardownCache(extCacheID)
+				return result
+			}
 		} else {
+			if cfg.Compiler.DedupStrategy == "llm" && len(concepts) > 0 && opts.ModelErrors != nil {
+				opts.ModelErrors.RecordSuccess()
+			}
 			concepts = curated
 		}
 		for _, c := range concepts {
@@ -588,6 +621,8 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		Backpressure:           opts.Backpressure,
 		AntiPatternPhrases:     cfg.Compiler.AntiPatternPhrasesOrDefault(),
 		AllConcepts:            manifestConceptRefs(mf.Concepts),
+		Config:                 cfg,
+		Progress:               progress,
 		ModelErrors:            opts.ModelErrors,
 	}
 	articles := WriteArticles(writeOpts, concepts)

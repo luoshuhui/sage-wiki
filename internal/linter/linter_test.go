@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/xoai/sage-wiki/internal/ontology"
@@ -293,5 +294,36 @@ func TestQualityPassThresholdPrecedence(t *testing.T) {
 	// both 0 → default 0.5 ≤ 0.6 → not flagged.
 	if flagged(0, 0) {
 		t.Error("default 0.5 should not flag score 0.6")
+	}
+}
+
+func TestCompletenessPass_AliasAndAutoFix(t *testing.T) {
+	dir, ctx := setupLintProject(t)
+	conceptsDir := filepath.Join(dir, "wiki", "concepts")
+	os.MkdirAll(conceptsDir, 0755)
+	os.WriteFile(filepath.Join(conceptsDir, "共轭性质.md"), []byte("---\nconcept: 共轭性质\n---\n\n# 共轭性质\n"), 0644)
+	os.WriteFile(filepath.Join(conceptsDir, "贝叶斯方法.md"), []byte("---\nconcept: 贝叶斯方法\n---\n\n参见[[共轭性质|共轭先验]]与[[平铺问题]]及[[缺失目标|展示别名]]。\n"), 0644)
+
+	pass := &CompletenessPass{}
+	findings, err := pass.Run(ctx)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(findings) != 2 {
+		t.Fatalf("expected 2 findings (not alias to existing concept), got %+v", findings)
+	}
+	if err := pass.Fix(ctx, findings); err != nil {
+		t.Fatalf("Fix: %v", err)
+	}
+	after, err := pass.Run(ctx)
+	if err != nil {
+		t.Fatalf("Run after Fix: %v", err)
+	}
+	if len(after) != 0 {
+		t.Fatalf("expected 0 findings after Fix, got %+v", after)
+	}
+	got, _ := os.ReadFile(filepath.Join(conceptsDir, "贝叶斯方法.md"))
+	if !strings.Contains(string(got), "[[共轭性质|共轭先验]]") || strings.Contains(string(got), "[[平铺问题]]") || !strings.Contains(string(got), "展示别名") {
+		t.Errorf("unexpected article content after Fix: %q", string(got))
 	}
 }

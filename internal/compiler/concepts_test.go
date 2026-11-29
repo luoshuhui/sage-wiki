@@ -206,3 +206,44 @@ func TestExtractConcepts_LanguagePassedAndSanitized(t *testing.T) {
 		t.Errorf("concepts[1].Name = %q, want atp-合成酶-线粒体", concepts[1].Name)
 	}
 }
+
+func TestExtractConcepts_NormalizesRewrittenSources(t *testing.T) {
+	const canonical = "../../../工作/Science.资料/llmwiki/Good Vibrations：The Physics of Music.epub"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{
+				"content": `[` +
+					`{"name":"c-basename","aliases":[],"sources":["Good Vibrations：The Physics of Music.epub"],"type":"concept"},` +
+					`{"name":"c-dotprefix","aliases":[],"sources":["./llmwiki/Good Vibrations: The Physics of Music"],"type":"concept"},` +
+					`{"name":"c-translated","aliases":[],"sources":["Good Vibrations：音乐物理学"],"type":"concept"},` +
+					`{"name":"c-empty","aliases":[],"sources":[],"type":"concept"}` +
+					`]`,
+			}}},
+			"model": "m",
+			"usage": map[string]int{"total_tokens": 10},
+		})
+	}))
+	defer server.Close()
+
+	client, err := llm.NewClient("openai", "fake-key", server.URL, -1)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	summaries := []SummaryResult{{SourcePath: canonical, Summary: "Acoustics summary."}}
+
+	concepts, err := ExtractConcepts(context.Background(), summaries, nil, client, "m", 20, 8192, 1, nil, nil, "")
+	if err != nil {
+		t.Fatalf("ExtractConcepts: %v", err)
+	}
+	if len(concepts) != 4 {
+		t.Fatalf("expected 4 concepts, got %d", len(concepts))
+	}
+	for _, c := range concepts[:3] {
+		if len(c.Sources) != 1 || c.Sources[0] != canonical {
+			t.Errorf("%s sources = %v, want [%s]", c.Name, c.Sources, canonical)
+		}
+	}
+	if len(concepts[3].Sources) != 0 {
+		t.Errorf("c-empty must keep empty sources for evidence gate, got %v", concepts[3].Sources)
+	}
+}

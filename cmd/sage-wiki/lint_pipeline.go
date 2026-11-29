@@ -111,14 +111,15 @@ func runLintPipeline(cmd *cobra.Command, args []string) error {
 	}
 
 	if resetOnly {
-		fmt.Fprintf(out, "已完成最小粒度重置：%d 个文档已恢复为 pending，等待 worker 或 compile 执行。\n", repairRes.ResetCount)
+		fmt.Fprintf(out, "已完成最小粒度重置：%d 个文档已恢复为 pending，清理残留=%d，等待 worker 或 compile 执行。\n", repairRes.ResetCount, repairRes.DeletedCount)
 		return err
 	}
 
 	fmt.Fprintf(
 		out,
-		"节点修复完成：重置=%d，索引=%d，向量=%d，摘要=%d，概念=%d，文章=%d，完成更新=%d，错误=%d\n",
+		"节点修复完成：重置=%d，删除残留=%d，索引=%d，向量=%d，摘要=%d，概念=%d，文章=%d，完成更新=%d，错误=%d\n",
 		repairRes.ResetCount,
+		repairRes.DeletedCount,
 		repairRes.Indexed,
 		repairRes.Embedded,
 		repairRes.Summarized,
@@ -141,7 +142,9 @@ func printPipelineReport(out interface{ Write([]byte) (int, error) }, report *co
 		for _, iss := range f.Issues {
 			fmt.Fprintf(out, "    - [%s] %s\n", iss.Rule, iss.Description)
 		}
-		if len(f.ResetPasses) > 0 {
+		if f.DeleteQueueItem {
+			fmt.Fprintln(out, "    -> 待执行操作: 删除残留队列记录")
+		} else if len(f.ResetPasses) > 0 {
 			fmt.Fprintf(out, "    -> 待重跑节点: %s\n", strings.Join(f.ResetPasses, ", "))
 		}
 	}

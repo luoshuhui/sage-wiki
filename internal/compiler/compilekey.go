@@ -507,6 +507,7 @@ var subsetPolicy = map[string]string{
 	"compiler.strip_broken_links":                  "",
 	"compiler.summary_max_tokens":                  "",
 	"compiler.summary_group_max_bytes":             "transport request-size chunking limit; preserves existing compile-key baseline",
+	"compiler.summary_chunk_min_tokens":            "chunk summary minimum output budget; preserves existing compile-key baseline",
 	"compiler.max_consecutive_model_errors":        "runtime abort threshold, not output content",
 	"compiler.summary_naming":                      "",
 	"compiler.temperature":                         "",

@@ -5,6 +5,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/xoai/sage-wiki/internal/config"
 	"github.com/xoai/sage-wiki/internal/embed"
 	"github.com/xoai/sage-wiki/internal/log"
 	"github.com/xoai/sage-wiki/internal/store"
@@ -27,9 +28,20 @@ type DedupCache struct {
 	embedder  embed.Embedder
 	vecStore  store.VectorStore // optional — load pre-stored embeddings
 	threshold float64           // cosine similarity threshold (default 0.85)
+	cfg       *config.Config
+	guard     *ModelErrorGuard
 
 	mu    sync.RWMutex // protects cache
 	cache map[string][]float32
+}
+
+// SetModelErrorGuard attaches a consecutive model error guard for API fallback calls.
+func (dc *DedupCache) SetModelErrorGuard(cfg *config.Config, guard *ModelErrorGuard) {
+	if dc == nil {
+		return
+	}
+	dc.cfg = cfg
+	dc.guard = guard
 }
 
 // NewDedupCache creates a dedup cache with the given embedder and threshold.
@@ -68,9 +80,13 @@ func (dc *DedupCache) Seed(names []string) {
 
 	dc.mu.Lock()
 	for _, name := range names {
-		// Try vector store first (no API call needed)
+		// Try vector store first (no API call needed). Concept vectors are
+		// stored under "concept:"+name; fall back to bare name for legacy keys.
 		if dc.vecStore != nil {
-			vec, err := dc.vecStore.Get(name)
+			vec, err := dc.vecStore.Get("concept:" + name)
+			if err == nil && vec == nil {
+				vec, err = dc.vecStore.Get(name)
+			}
 			if err == nil && vec != nil {
 				dc.cache[name] = vec
 				loaded++
@@ -93,10 +109,19 @@ func (dc *DedupCache) Seed(names []string) {
 		}
 
 		// Fall back to embedding API
+		if dc.guard != nil && dc.guard.Tripped() {
+			break
+		}
 		vec, err := dc.embedder.Embed(name)
 		if err != nil {
+			if dc.guard != nil && !isIgnoredAutoEmbedError(dc.cfg, err) {
+				dc.guard.RecordError(err)
+			}
 			failed++
 			continue
+		}
+		if dc.guard != nil {
+			dc.guard.RecordSuccess()
 		}
 		dc.cache[name] = vec
 		embedded++
@@ -127,14 +152,20 @@ func (dc *DedupCache) CheckDuplicate(name string) (match string, score float64, 
 	cacheEmpty := len(dc.cache) == 0
 	dc.mu.RUnlock()
 
-	if dc.embedder == nil || cacheEmpty {
+	if dc.embedder == nil || cacheEmpty || (dc.guard != nil && dc.guard.Tripped()) {
 		return "", 0, nil
 	}
 
 	var err error
 	vec, err = dc.embedder.Embed(name)
 	if err != nil {
+		if dc.guard != nil && !isIgnoredAutoEmbedError(dc.cfg, err) {
+			dc.guard.RecordError(err)
+		}
 		return "", 0, nil
+	}
+	if dc.guard != nil {
+		dc.guard.RecordSuccess()
 	}
 
 	bestMatch := ""

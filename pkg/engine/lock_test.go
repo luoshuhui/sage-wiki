@@ -77,3 +77,24 @@ func TestLockPathInsideSageDir(t *testing.T) {
 		t.Errorf("lockPath = %q, want %q", got, want)
 	}
 }
+
+func TestAcquireWorkspaceLock_BlocksConcurrentWriter(t *testing.T) {
+	dir := t.TempDir()
+	unlock, err := AcquireWorkspaceLock(dir)
+	if err != nil {
+		t.Fatalf("first AcquireWorkspaceLock: %v", err)
+	}
+	if _, err := AcquireWorkspaceLock(dir); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second AcquireWorkspaceLock = %v, want ErrLocked", err)
+	}
+	if err := unlock(); err != nil {
+		t.Fatalf("unlock: %v", err)
+	}
+	unlock2, err := AcquireWorkspaceLock(dir)
+	if err != nil {
+		t.Fatalf("re-acquire after release: %v", err)
+	}
+	if err := unlock2(); err != nil {
+		t.Fatalf("unlock2: %v", err)
+	}
+}

@@ -42,10 +42,12 @@ type SummarizeOpts struct {
 	OutputDir    string
 	Sources      []SourceInfo
 	Client       *llm.Client
-	Model                string
-	MaxTokens            int
-	SummaryGroupMaxBytes int
-	MaxParallel          int
+	Model                 string
+	MaxTokens             int
+	SummaryGroupMaxBytes  int
+	SummaryChunkMinTokens int
+	MaxParallel           int
+	Progress              *Progress
 	UserTZ       *time.Location
 	Language     string
 	Backpressure *BackpressureController // optional; if nil, uses fixed semaphore
@@ -155,7 +157,7 @@ func Summarize(opts SummarizeOpts) []SummaryResult {
 				unitCtx, cancelUnit = budget.UnitContext(opts.Ctx)
 			}
 			start := time.Now()
-			result := summarizeOne(unitCtx, opts.ProjectDir, opts.OutputDir, info, opts.Client, opts.Model, opts.MaxTokens, opts.UserTZ, opts.Language, opts.SummaryNaming, opts.SourceRoots, opts.Prompts, opts.Temperature, opts.ForceRegenerate, opts.ContextHash, opts.SummaryGroupMaxBytes, opts.ExtractOpts...)
+			result := summarizeOneWithProgress(unitCtx, opts.ProjectDir, opts.OutputDir, info, opts.Client, opts.Model, opts.MaxTokens, opts.SummaryChunkMinTokens, opts.UserTZ, opts.Language, opts.SummaryNaming, opts.SourceRoots, opts.Prompts, opts.Temperature, opts.ForceRegenerate, opts.ContextHash, opts.SummaryGroupMaxBytes, opts.Progress, opts.ExtractOpts...)
 			if budget != nil {
 				budgetTimedOut := budget.finishUnit(unitCtx, time.Since(start), result.Error)
 				cancelUnit()
@@ -218,6 +220,30 @@ func summarizeOne(
 	regenerate bool,
 	contextHash string,
 	maxGroupBytes int,
+	extractOpts ...extract.ExtractOpts,
+) SummaryResult {
+	return summarizeOneWithProgress(ctx, projectDir, outputDir, info, client, model, maxTokens, minChunkTokenBudget, userTZ, language, summaryNaming, sourceRoots, pr, temp, regenerate, contextHash, maxGroupBytes, nil, extractOpts...)
+}
+
+func summarizeOneWithProgress(
+	ctx context.Context,
+	projectDir string,
+	outputDir string,
+	info SourceInfo,
+	client *llm.Client,
+	model string,
+	maxTokens int,
+	chunkMinTokens int,
+	userTZ *time.Location,
+	language string,
+	summaryNaming string,
+	sourceRoots []string,
+	pr *prompts.Registry,
+	temp *float64,
+	regenerate bool,
+	contextHash string,
+	maxGroupBytes int,
+	progress *Progress,
 	extractOpts ...extract.ExtractOpts,
 ) SummaryResult {
 	result := SummaryResult{SourcePath: info.Path}
@@ -348,14 +374,14 @@ func summarizeOne(
 		if len(chunks) == 0 {
 			chunks = []extract.Chunk{{Index: 0, Text: content.Text}}
 		}
-		chunkSummaries, err := summarizeChunks(ctx, chunks, info, templateName, content.Type, client, model, maxTokens, maxGroupBytes, language, pr, temp)
+		chunkSummaries, err := summarizeChunks(ctx, chunks, info, templateName, content.Type, client, model, maxTokens, chunkMinTokens, maxGroupBytes, language, pr, temp, progress)
 		if err != nil {
 			result.Error = err
 			return result
 		}
 
 		// Hierarchical synthesis: reduce in groups until we have a single summary
-		summaryText, err = synthesizeHierarchical(ctx, chunkSummaries, info.Path, client, model, maxTokens, maxGroupBytes, language, temp)
+		summaryText, err = synthesizeHierarchicalWithProgress(ctx, chunkSummaries, info.Path, client, model, maxTokens, maxGroupBytes, language, temp, progress)
 		if err != nil {
 			result.Error = err
 			return result
@@ -483,23 +509,31 @@ func summarizeChunks(
 	client *llm.Client,
 	model string,
 	maxTokens int,
+	chunkMinTokens int,
 	maxGroupBytes int,
 	language string,
 	pr *prompts.Registry,
 	temp *float64,
+	progress *Progress,
 ) ([]string, error) {
+	if chunkMinTokens <= 0 {
+		chunkMinTokens = minChunkTokenBudget
+	}
 	// Group chunks if per-chunk budget is too low or byte cap is exceeded
-	groups := groupChunksWithMaxBytes(chunks, maxTokens, maxGroupBytes)
-	log.Debug("chunk grouping", "source", info.Path, "chunks", len(chunks), "groups", len(groups), "max_tokens", maxTokens, "max_group_bytes", maxGroupBytes)
+	groups := groupChunksWithMaxBytesAndMinBudget(chunks, maxTokens, maxGroupBytes, chunkMinTokens)
+	log.Debug("chunk grouping", "source", info.Path, "chunks", len(chunks), "groups", len(groups), "max_tokens", maxTokens, "chunk_min_tokens", chunkMinTokens, "max_group_bytes", maxGroupBytes)
 	if len(groups) == 0 {
 		return nil, fmt.Errorf("summarize: no chunk groups for %q", info.Path)
 	}
 
 	var summaries []string
 	for gi, group := range groups {
+		if progress != nil {
+			progress.ItemStart(fmt.Sprintf("%s (group %d/%d)", filepath.Base(info.Path), gi+1, len(groups)))
+		}
 		perGroupBudget := maxTokens / len(groups)
-		if perGroupBudget < minChunkTokenBudget {
-			perGroupBudget = minChunkTokenBudget
+		if perGroupBudget < chunkMinTokens {
+			perGroupBudget = chunkMinTokens
 		}
 
 		// Combine text from all chunks in the group
@@ -550,11 +584,18 @@ func summarizeChunks(
 
 // groupChunks groups chunks to ensure each group gets at least minChunkTokenBudget.
 func groupChunks(chunks []extract.Chunk, maxTokens int) [][]extract.Chunk {
+	return groupChunksWithMinBudget(chunks, maxTokens, minChunkTokenBudget)
+}
+
+func groupChunksWithMinBudget(chunks []extract.Chunk, maxTokens, minBudget int) [][]extract.Chunk {
 	if len(chunks) == 0 {
 		return nil
 	}
+	if minBudget <= 0 {
+		minBudget = minChunkTokenBudget
+	}
 	perChunkBudget := maxTokens / len(chunks)
-	if perChunkBudget >= minChunkTokenBudget {
+	if perChunkBudget >= minBudget {
 		// Each chunk gets enough budget — no grouping needed
 		groups := make([][]extract.Chunk, len(chunks))
 		for i, c := range chunks {
@@ -563,8 +604,8 @@ func groupChunks(chunks []extract.Chunk, maxTokens int) [][]extract.Chunk {
 		return groups
 	}
 
-	// Calculate how many groups we need so each gets >= minChunkTokenBudget
-	maxGroups := maxTokens / minChunkTokenBudget
+	// Calculate how many groups we need so each gets >= minBudget
+	maxGroups := maxTokens / minBudget
 	if maxGroups < 1 {
 		maxGroups = 1
 	}
@@ -623,14 +664,18 @@ func splitChunkByBytes(c extract.Chunk, maxBytes int) []extract.Chunk {
 }
 
 func groupChunksWithMaxBytes(chunks []extract.Chunk, maxTokens, maxGroupBytes int) [][]extract.Chunk {
+	return groupChunksWithMaxBytesAndMinBudget(chunks, maxTokens, maxGroupBytes, minChunkTokenBudget)
+}
+
+func groupChunksWithMaxBytesAndMinBudget(chunks []extract.Chunk, maxTokens, maxGroupBytes, minBudget int) [][]extract.Chunk {
 	if maxGroupBytes <= 0 {
-		return groupChunks(chunks, maxTokens)
+		return groupChunksWithMinBudget(chunks, maxTokens, minBudget)
 	}
 	var expanded []extract.Chunk
 	for _, c := range chunks {
 		expanded = append(expanded, splitChunkByBytes(c, maxGroupBytes)...)
 	}
-	baseGroups := groupChunks(expanded, maxTokens)
+	baseGroups := groupChunksWithMinBudget(expanded, maxTokens, minBudget)
 	var result [][]extract.Chunk
 	for _, g := range baseGroups {
 		var cur []extract.Chunk
@@ -655,12 +700,19 @@ func groupChunksWithMaxBytes(chunks []extract.Chunk, maxTokens, maxGroupBytes in
 // synthesizeHierarchical reduces summaries in tiers of synthesisGroupSize
 // until a single final summary remains.
 func synthesizeHierarchical(ctx context.Context, summaries []string, sourcePath string, client *llm.Client, model string, maxTokens, maxGroupBytes int, language string, temp *float64) (string, error) {
+	return synthesizeHierarchicalWithProgress(ctx, summaries, sourcePath, client, model, maxTokens, maxGroupBytes, language, temp, nil)
+}
+
+func synthesizeHierarchicalWithProgress(ctx context.Context, summaries []string, sourcePath string, client *llm.Client, model string, maxTokens, maxGroupBytes int, language string, temp *float64, progress *Progress) (string, error) {
 	if len(summaries) == 0 {
 		return "", fmt.Errorf("synthesize: no summaries to combine for %q", sourcePath)
 	}
 	tier := 0
 	for len(summaries) > 1 {
 		tier++
+		if progress != nil {
+			progress.ItemStart(fmt.Sprintf("%s (synthesizing %d summaries)", filepath.Base(sourcePath), len(summaries)))
+		}
 		log.Debug("synthesis tier", "source", sourcePath, "tier", tier, "input_summaries", len(summaries))
 		var nextLevel []string
 

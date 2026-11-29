@@ -291,3 +291,36 @@ func TestCheckDuplicate_NeverMergeOverridesScore(t *testing.T) {
 		t.Errorf("singular/plural pair no longer merges: match=%q", match)
 	}
 }
+
+func TestDedupCache_Seed_PrefersConceptPrefixedVector(t *testing.T) {
+	dir := t.TempDir()
+	db, err := storage.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatalf("storage.Open: %v", err)
+	}
+	defer db.Close()
+
+	vecStore := vectors.NewStore(db)
+	if err := vecStore.Upsert("concept:概念甲", []float32{0.9, 0.1, 0.0, 0.0}); err != nil {
+		t.Fatalf("Upsert concept:概念甲: %v", err)
+	}
+	if err := vecStore.Upsert("bare-concept", []float32{0.0, 0.9, 0.1, 0.0}); err != nil {
+		t.Fatalf("Upsert bare-concept: %v", err)
+	}
+
+	emb := &countingEmbedder{}
+	dc := NewDedupCache(emb, vecStore, 0.85)
+	dc.Seed([]string{"概念甲", "bare-concept", "uncached"})
+
+	if emb.calls != 1 {
+		t.Errorf("embed calls = %d, want 1 (only 'uncached' should hit API)", emb.calls)
+	}
+	if dc.Size() != 3 {
+		t.Errorf("cache size = %d, want 3", dc.Size())
+	}
+	for _, name := range []string{"概念甲", "bare-concept", "uncached"} {
+		if len(dc.cache[name]) == 0 {
+			t.Errorf("missing vector for %q in DedupCache", name)
+		}
+	}
+}

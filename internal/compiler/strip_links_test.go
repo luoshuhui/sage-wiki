@@ -193,3 +193,25 @@ func TestMaybeStripBrokenWikilinks_RunsWhenEnabled(t *testing.T) {
 		t.Errorf("phantom text should remain (just without brackets); got %q", string(got))
 	}
 }
+
+func TestStripBrokenWikilinks_AliasSyntax(t *testing.T) {
+	dir := t.TempDir()
+	conceptsDir := filepath.Join(dir, "wiki", "concepts")
+	os.MkdirAll(conceptsDir, 0755)
+	os.WriteFile(filepath.Join(conceptsDir, "共轭性质.md"), []byte("# 共轭性质"), 0644)
+	os.WriteFile(filepath.Join(conceptsDir, "贝叶斯方法.md"),
+		[]byte("采用[[共轭性质|共轭先验]]，以及[[不存在的概念|显示文本]]和[[断链目标]]。"), 0644)
+
+	stats, err := StripBrokenWikilinks(dir, "wiki", nil)
+	if err != nil {
+		t.Fatalf("StripBrokenWikilinks: %v", err)
+	}
+	if stats.LinksStripped != 2 {
+		t.Errorf("LinksStripped = %d, want 2", stats.LinksStripped)
+	}
+	got, _ := os.ReadFile(filepath.Join(conceptsDir, "贝叶斯方法.md"))
+	want := "采用[[共轭性质|共轭先验]]，以及显示文本和断链目标。"
+	if string(got) != want {
+		t.Errorf("got %q, want %q", string(got), want)
+	}
+}

@@ -2,10 +2,14 @@ package compiler
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -458,5 +462,86 @@ func TestGroupChunksWithMaxBytes_ZeroMatchesLegacy(t *testing.T) {
 		if len(got[i]) != len(want[i]) {
 			t.Errorf("group %d len = %d, want %d", i, len(got[i]), len(want[i]))
 		}
+	}
+}
+
+func TestSummarize_CustomChunkMinTokensAndProgress(t *testing.T) {
+	chunks := make([]extract.Chunk, 6)
+	for i := range chunks {
+		chunks[i] = extract.Chunk{Index: i, Text: strings.Repeat("paragraph ", 20)}
+	}
+	groups := groupChunksWithMaxBytesAndMinBudget(chunks, 4000, 0, 2000)
+	if len(groups) != 2 {
+		t.Fatalf("expected 2 groups with maxTokens=4000 and minBudget=2000, got %d", len(groups))
+	}
+
+	var mu sync.Mutex
+	var maxTokensSeen []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if mt, ok := body["max_tokens"].(float64); ok {
+			mu.Lock()
+			maxTokensSeen = append(maxTokensSeen, int(mt))
+			mu.Unlock()
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{
+				"content": "## Summary\n\n" + strings.Repeat("Detailed summary content for test validation. ", 5),
+			}}},
+			"model": "gpt-4o-mini",
+			"usage": map[string]int{"total_tokens": 50},
+		})
+	}))
+	defer srv.Close()
+
+	client, err := llm.NewClient("openai", "sk-test", srv.URL, -1)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	prog := NewProgress()
+	ch, unsub := prog.Subscribe(16)
+
+	var seenGroups []string
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		for ev := range ch {
+			if ev.Type == "item" && ev.Status == "start" {
+				seenGroups = append(seenGroups, ev.Item)
+			}
+		}
+	}()
+
+	summaries, err := summarizeChunks(
+		context.Background(),
+		chunks,
+		SourceInfo{Path: "raw/book.pdf"},
+		"summarize_article",
+		"pdf",
+		client,
+		"gpt-4o-mini",
+		4000,
+		2500,
+		0,
+		"",
+		nil,
+		nil,
+		prog,
+	)
+	if err != nil {
+		t.Fatalf("summarizeChunks: %v", err)
+	}
+	unsub()
+	<-doneCh
+
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 group summary (4000/2500=1), got %d", len(summaries))
+	}
+	if len(maxTokensSeen) != 1 || maxTokensSeen[0] != 4000 {
+		t.Fatalf("expected max_tokens=4000, got %v", maxTokensSeen)
+	}
+	if len(seenGroups) == 0 || !strings.Contains(seenGroups[0], "book.pdf (group 1/1)") {
+		t.Fatalf("expected group progress item_start, got %v", seenGroups)
 	}
 }

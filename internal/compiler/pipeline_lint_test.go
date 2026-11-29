@@ -379,3 +379,77 @@ func TestRepairPipelineIssues_SkipsActiveLease(t *testing.T) {
 		t.Fatalf("expected active-lease item skipped, got %+v", res)
 	}
 }
+
+func TestLintPipeline_RespectsStageConceptsAndDeletesGhostRows(t *testing.T) {
+	dir, db, _ := setupPipelineLintProject(t)
+
+	if err := os.WriteFile(filepath.Join(dir, "raw", "staged.md"), []byte("# staged\nbody"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "wiki/summaries/raw-staged.md"), []byte("valid staged summary content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveStageConcepts(dir, "raw/staged.md", "h-staged", []ExtractedConcept{{Name: "c1", Sources: []string{"raw/staged.md"}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	memStore := memory.NewStore(db)
+	vecStore := vectors.NewStore(db)
+	_ = memStore.Add(memory.Entry{ID: "src:raw/staged.md", Content: "staged"})
+	_ = vecStore.Upsert("src:raw/staged.md", []float32{0.1, 0.2, 0.3, 0.4})
+
+	mfPath := filepath.Join(dir, ".manifest.json")
+	mf, _ := manifest.Load(mfPath)
+	mf.AddSource("raw/staged.md", "h-staged", "markdown", 12)
+	mf.MarkCompiled("raw/staged.md", "wiki/summaries/raw-staged.md", nil)
+	_ = mf.Save(mfPath)
+
+	items := NewCompileItemStore(db, config.NowUTC)
+	if err := items.Upsert(CompileItem{
+		SourcePath: "raw/staged.md", Hash: "h-staged", FileType: "markdown", SizeBytes: 12, Tier: 3,
+		PassIndexed: true, PassEmbedded: true, PassSummarized: true, PassExtracted: true, PassWritten: false,
+		Status: "pending", SummaryPath: "wiki/summaries/raw-staged.md",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Ghost item whose file does not exist on disk.
+	if err := items.Upsert(CompileItem{
+		SourcePath: "raw/deleted_ghost.md", Hash: "h-ghost", FileType: "markdown", SizeBytes: 12, Tier: 3,
+		Status: "failed", Error: "no such file", ErrorCount: 5,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := LintPipeline(dir)
+	if err != nil {
+		t.Fatalf("LintPipeline: %v", err)
+	}
+	var ghostFinding *PipelineFinding
+	for i := range report.Findings {
+		f := &report.Findings[i]
+		if f.SourcePath == "raw/staged.md" {
+			for _, iss := range f.Issues {
+				if iss.Rule == "zero_concepts_extracted" {
+					t.Fatalf("valid stage-concepts checkpoint must not trigger zero_concepts_extracted: %+v", f)
+				}
+			}
+		}
+		if f.SourcePath == "raw/deleted_ghost.md" {
+			ghostFinding = f
+		}
+	}
+	if ghostFinding == nil || !ghostFinding.DeleteQueueItem || len(ghostFinding.Issues) != 1 || ghostFinding.Issues[0].Rule != "missing_source_file" {
+		t.Fatalf("expected missing_source_file DeleteQueueItem finding for ghost, got %+v", ghostFinding)
+	}
+
+	res, err := RepairPipelineIssues(context.Background(), dir, []PipelineFinding{*ghostFinding}, RepairOpts{})
+	if err != nil {
+		t.Fatalf("RepairPipelineIssues ghost: %v", err)
+	}
+	if res.DeletedCount != 1 {
+		t.Fatalf("DeletedCount = %d, want 1", res.DeletedCount)
+	}
+	if got, _ := items.GetByPath("raw/deleted_ghost.md"); got != nil {
+		t.Fatalf("expected ghost row deleted, got %+v", got)
+	}
+}

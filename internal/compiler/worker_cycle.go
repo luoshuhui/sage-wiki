@@ -312,6 +312,7 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 	// Tier 3: full LLM pipeline; per-item failure = absent from
 	// SucceededSources (mirrors runTiers' MarkPass rule).
 	tier3Incomplete := false
+	tier3ArticlesWritten := 0
 	if len(claimed[3]) > 0 && !(w.deps.Config.ClaimLimit <= 1 && (len(errored) > 0 || len(readFailed) > 0 || ctx.Err() != nil || (w.modelGuard != nil && w.modelGuard.Tripped()))) {
 		var toProcess []SourceInfo
 		for _, it := range claimed[3] {
@@ -395,6 +396,9 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 		// complete, the cycle's manifest mutations are discarded — the
 		// next cycle re-diffs the same work from a clean state.
 		tier3Incomplete = panicked || pipelineResult == nil || !pipelineResult.Pass23Completed
+		if pipelineResult != nil {
+			tier3ArticlesWritten = pipelineResult.ArticlesWritten
+		}
 	}
 
 	// SPEC-04 (review F2): the worker stores keys at the same completion
@@ -510,6 +514,9 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 	if tier3Incomplete {
 		log.Info("worker: tier-3 pipeline incomplete — manifest not saved; sources reprocess next cycle")
 	} else {
+		if tier3ArticlesWritten > 0 {
+			MaybeStripBrokenWikilinks(w.deps.ProjectDir, run.cfg.Output, run.cfg.Compiler.StripBrokenLinksEnabled(), run.memStore)
+		}
 		// Detached ctx: a SIGINT mid-cycle must not lose a completed cycle's
 		// manifest (orBackground passes a cancelled ctx through, and the
 		// P1-2 lock wait would fail on it).

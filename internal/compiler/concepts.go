@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -256,6 +257,7 @@ func extractConceptsWithGuard(
 			if guard != nil {
 				guard.RecordSuccess()
 			}
+			concepts = normalizeExtractedSources(concepts, b.items)
 			results[b.index] = concepts
 			log.Info("batch concepts extracted", "batch", b.index+1, "count", len(concepts))
 		}(b)
@@ -527,6 +529,92 @@ func deduplicateConcepts(concepts []ExtractedConcept, existing map[string]manife
 		out[i] = *r
 	}
 	return out
+}
+
+// normalizeExtractedSources maps LLM-rewritten source references back to the
+// canonical SourcePath strings present in the batch. Concepts with empty
+// Sources remain empty so filterLowEvidence continues to enforce the gate.
+func normalizeExtractedSources(concepts []ExtractedConcept, batchItems []SummaryResult) []ExtractedConcept {
+	if len(batchItems) == 0 || len(concepts) == 0 {
+		return concepts
+	}
+
+	exact := make(map[string]string, len(batchItems))
+	byBase := make(map[string]string, len(batchItems))
+	byLoose := make(map[string]string, len(batchItems))
+
+	for _, item := range batchItems {
+		p := item.SourcePath
+		if p == "" {
+			continue
+		}
+		exact[p] = p
+		base := filepath.Base(p)
+		if existing, exists := byBase[base]; !exists {
+			byBase[base] = p
+		} else if existing != p {
+			byBase[base] = ""
+		}
+		loose := looseSourceKey(base)
+		if loose != "" {
+			if existing, exists := byLoose[loose]; !exists {
+				byLoose[loose] = p
+			} else if existing != p {
+				byLoose[loose] = ""
+			}
+		}
+	}
+
+	singleSource := ""
+	if len(batchItems) == 1 {
+		singleSource = batchItems[0].SourcePath
+	}
+
+	for i := range concepts {
+		rawSources := concepts[i].Sources
+		if len(rawSources) == 0 {
+			continue
+		}
+		mapped := make([]string, 0, len(rawSources))
+		seen := make(map[string]bool, len(rawSources))
+		for _, raw := range rawSources {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			canonical := ""
+			if hit := exact[trimmed]; hit != "" {
+				canonical = hit
+			} else if hit := byBase[filepath.Base(trimmed)]; hit != "" {
+				canonical = hit
+			} else if hit := byLoose[looseSourceKey(filepath.Base(trimmed))]; hit != "" {
+				canonical = hit
+			} else if singleSource != "" {
+				canonical = singleSource
+			} else {
+				canonical = trimmed
+			}
+			if !seen[canonical] {
+				seen[canonical] = true
+				mapped = append(mapped, canonical)
+			}
+		}
+		concepts[i].Sources = mapped
+	}
+	return concepts
+}
+
+func looseSourceKey(name string) string {
+	ext := filepath.Ext(name)
+	stem := strings.TrimSuffix(name, ext)
+	var b strings.Builder
+	b.Grow(len(stem))
+	for _, r := range strings.ToLower(strings.TrimSpace(stem)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // ConceptsSchema is the canonical schema for concept extraction (P2-4).

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xoai/sage-wiki/internal/config"
 	"github.com/xoai/sage-wiki/internal/embed"
 	"github.com/xoai/sage-wiki/internal/extract"
 	"github.com/xoai/sage-wiki/internal/fsutil"
@@ -76,6 +77,8 @@ type ArticleWriteOpts struct {
 	Ctx context.Context
 	// Temperature (SPEC-04 D2): the compile sampling temperature.
 	Temperature *float64
+	Config      *config.Config
+	Progress    *Progress
 	ModelErrors *ModelErrorGuard
 }
 
@@ -144,6 +147,9 @@ func WriteArticles(opts ArticleWriteOpts, concepts []ExtractedConcept) []Article
 			defer wg.Done()
 			defer release()
 
+			if opts.Progress != nil {
+				opts.Progress.ItemStart(c.Name)
+			}
 			payload, result := prepareArticle(opts, c, aliasMap, relatedIndex[c.Name])
 			prepared[idx] = payload
 			results[idx] = result
@@ -305,11 +311,17 @@ func prepareArticle(opts ArticleWriteOpts, concept ExtractedConcept, aliasMap ma
 	}
 
 	// Concept embedding (network call — concurrent phase)
-	if opts.Embedder != nil {
+	if opts.Embedder != nil && (opts.ModelErrors == nil || !opts.ModelErrors.Tripped()) {
 		vec, err := opts.Embedder.Embed(articleContent)
 		if err != nil {
+			if opts.ModelErrors != nil && !isIgnoredAutoEmbedError(opts.Config, err) {
+				opts.ModelErrors.RecordError(err)
+			}
 			log.Warn("embedding failed for article", "concept", concept.Name, "error", err)
 		} else {
+			if opts.ModelErrors != nil {
+				opts.ModelErrors.RecordSuccess()
+			}
 			payload.conceptVec = vec
 		}
 	}
@@ -324,10 +336,19 @@ func prepareArticle(opts ArticleWriteOpts, concept ExtractedConcept, aliasMap ma
 		if opts.Embedder != nil {
 			payload.chunkEmbeddings = make([][]float32, len(payload.chunks))
 			for i, c := range payload.chunks {
+				if opts.ModelErrors != nil && opts.ModelErrors.Tripped() {
+					break
+				}
 				vec, err := opts.Embedder.Embed(c.Text)
 				if err != nil {
+					if opts.ModelErrors != nil && !isIgnoredAutoEmbedError(opts.Config, err) {
+						opts.ModelErrors.RecordError(err)
+					}
 					log.Warn("chunk embedding failed", "concept", concept.Name, "chunk", i, "error", err)
 				} else {
+					if opts.ModelErrors != nil {
+						opts.ModelErrors.RecordSuccess()
+					}
 					payload.chunkEmbeddings[i] = vec
 				}
 			}
@@ -1039,11 +1060,18 @@ func StripBrokenWikilinks(projectDir, outputDir string, memStore store.EntryStor
 
 		stripped := 0
 		rewritten := re.ReplaceAllStringFunc(string(data), func(match string) string {
-			target := match[2 : len(match)-2]
+			inner := match[2 : len(match)-2]
+			target, display, hasAlias := strings.Cut(inner, "|")
+			target = strings.TrimSpace(target)
 			if existing[target] {
 				return match
 			}
 			stripped++
+			if hasAlias {
+				if d := strings.TrimSpace(display); d != "" {
+					return d
+				}
+			}
 			return target
 		})
 		if stripped == 0 {

@@ -58,6 +58,8 @@ export interface CompileStatus {
   phase_done?: number;
   phase_total?: number;
   phase_errors?: number;
+  worker_stopped?: boolean;
+  worker_error?: string;
 }
 
 export async function fetchTree(): Promise<TreeData> {

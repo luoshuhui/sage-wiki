@@ -32,7 +32,7 @@ import (
 
 var (
 	blockSplitRe = regexp.MustCompile(`\n\n|\n#{1,3}\s`)
-	wikilinkRe   = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
+	wikilinkRe   = regexp.MustCompile(`\[\[([^\[\]\r\n]+)\]\]`)
 )
 
 // ArticleResult holds the output of writing a concept article.
@@ -1046,7 +1046,6 @@ func StripBrokenWikilinks(projectDir, outputDir string, memStore store.EntryStor
 		existing[strings.TrimSuffix(name, ".md")] = true
 	}
 
-	re := regexp.MustCompile(`\[\[([^\]]+)\]\]`)
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
 			continue
@@ -1059,7 +1058,7 @@ func StripBrokenWikilinks(projectDir, outputDir string, memStore store.EntryStor
 		stats.ArticlesScanned++
 
 		stripped := 0
-		rewritten := re.ReplaceAllStringFunc(string(data), func(match string) string {
+		rewritten := wikilinkRe.ReplaceAllStringFunc(string(data), func(match string) string {
 			inner := match[2 : len(match)-2]
 			target, display, hasAlias := strings.Cut(inner, "|")
 			target = strings.TrimSpace(target)

@@ -10,11 +10,11 @@
       "ArticlePath": ""
     },
     {
-      "ID": "api-gateway",
+      "ID": "b-links-c",
       "Type": "concept",
-      "Name": "Api Gateway",
+      "Name": "B Links C",
       "Definition": "",
-      "ArticlePath": "wiki/concepts/api-gateway.md"
+      "ArticlePath": "wiki/concepts/b-links-c.md"
     },
     {
       "ID": "beta-handshake",
@@ -22,6 +22,13 @@
       "Name": "Beta Handshake",
       "Definition": "The cipher and session-key negotiation step.",
       "ArticlePath": ""
+    },
+    {
+      "ID": "cache-economics",
+      "Type": "concept",
+      "Name": "Cache Economics",
+      "Definition": "",
+      "ArticlePath": "wiki/concepts/cache-economics.md"
     },
     {
       "ID": "centralized-coordinator",
@@ -59,11 +66,11 @@
       "ArticlePath": ""
     },
     {
-      "ID": "example-testgo",
+      "ID": "examplego",
       "Type": "concept",
-      "Name": "Example Testgo",
+      "Name": "Examplego",
       "Definition": "",
-      "ArticlePath": "wiki/concepts/example-testgo.md"
+      "ArticlePath": "wiki/concepts/examplego.md"
     },
     {
       "ID": "examplejs",
@@ -71,6 +78,13 @@
       "Name": "Examplejs",
       "Definition": "",
       "ArticlePath": "wiki/concepts/examplejs.md"
+    },
+    {
+      "ID": "examplepy",
+      "Type": "concept",
+      "Name": "Examplepy",
+      "Definition": "",
+      "ArticlePath": "wiki/concepts/examplepy.md"
     },
     {
       "ID": "fact-v1",
@@ -85,6 +99,13 @@
       "Name": "Fact V2",
       "Definition": "",
       "ArticlePath": "wiki/concepts/fact-v2.md"
+    },
+    {
+      "ID": "frontmatter",
+      "Type": "concept",
+      "Name": "Frontmatter",
+      "Definition": "",
+      "ArticlePath": "wiki/concepts/frontmatter.md"
     },
     {
       "ID": "gamma-proof",
@@ -122,6 +143,13 @@
       "ArticlePath": "wiki/concepts/kubernetes-k8s.md"
     },
     {
+      "ID": "link-integrity",
+      "Type": "concept",
+      "Name": "Link Integrity",
+      "Definition": "",
+      "ArticlePath": "wiki/concepts/link-integrity.md"
+    },
+    {
       "ID": "mixed-scripts",
       "Type": "concept",
       "Name": "Mixed Scripts",
@@ -150,13 +178,6 @@
       "ArticlePath": ""
     },
     {
-      "ID": "raw/alias/api-gateway.md",
-      "Type": "source",
-      "Name": "api-gateway.md",
-      "Definition": "",
-      "ArticlePath": ""
-    },
-    {
       "ID": "raw/alias/k8s-usage.md",
       "Type": "source",
       "Name": "k8s-usage.md",
@@ -171,6 +192,13 @@
       "ArticlePath": ""
     },
     {
+      "ID": "raw/code/example.go",
+      "Type": "source",
+      "Name": "example.go",
+      "Definition": "",
+      "ArticlePath": ""
+    },
+    {
       "ID": "raw/code/example.js",
       "Type": "source",
       "Name": "example.js",
@@ -178,9 +206,9 @@
       "ArticlePath": ""
     },
     {
-      "ID": "raw/code/example_test.go",
+      "ID": "raw/code/example.py",
       "Type": "source",
-      "Name": "example_test.go",
+      "Name": "example.py",
       "Definition": "",
       "ArticlePath": ""
     },
@@ -206,9 +234,30 @@
       "ArticlePath": ""
     },
     {
-      "ID": "raw/notes/tier-model.md",
+      "ID": "raw/multihop/b-links-c.md",
       "Type": "source",
-      "Name": "tier-model.md",
+      "Name": "b-links-c.md",
+      "Definition": "",
+      "ArticlePath": ""
+    },
+    {
+      "ID": "raw/notes/cache-economics.md",
+      "Type": "source",
+      "Name": "cache-economics.md",
+      "Definition": "",
+      "ArticlePath": ""
+    },
+    {
+      "ID": "raw/notes/frontmatter.md",
+      "Type": "source",
+      "Name": "frontmatter.md",
+      "Definition": "",
+      "ArticlePath": ""
+    },
+    {
+      "ID": "raw/notes/link-integrity.md",
+      "Type": "source",
+      "Name": "link-integrity.md",
       "Definition": "",
       "ArticlePath": ""
     },
@@ -246,13 +295,6 @@
       "Name": "System Prompt Bait",
       "Definition": "",
       "ArticlePath": "wiki/concepts/system-prompt-bait.md"
-    },
-    {
-      "ID": "tier-model",
-      "Type": "concept",
-      "Name": "Tier Model",
-      "Definition": "",
-      "ArticlePath": "wiki/concepts/tier-model.md"
     }
   ],
   "relations": [
@@ -266,9 +308,9 @@
       "Confidence": 0.9
     },
     {
-      "ID": "api-gateway-cites-raw-alias-api-gateway-md-06c1dfed",
-      "SourceID": "api-gateway",
-      "TargetID": "raw/alias/api-gateway.md",
+      "ID": "b-links-c-cites-raw-multihop-b-links-c-md-934d4047",
+      "SourceID": "b-links-c",
+      "TargetID": "raw/multihop/b-links-c.md",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -282,6 +324,15 @@
       "Evidence": "It delegates key confirmation to the Gamma Proof step.",
       "SourceDoc": "raw/multihop/b-links-c.md",
       "Confidence": 0.9
+    },
+    {
+      "ID": "cache-economics-cites-raw-notes-cache-economics-md-ab53cd16",
+      "SourceID": "cache-economics",
+      "TargetID": "raw/notes/cache-economics.md",
+      "Relation": "cites",
+      "Evidence": "",
+      "SourceDoc": "",
+      "Confidence": 0
     },
     {
       "ID": "dated-2024-cites-raw-dates-dated-2024-md-f64f30e3",
@@ -302,9 +353,9 @@
       "Confidence": 0
     },
     {
-      "ID": "example-testgo-cites-raw-code-example_test-go-9e4f4b99",
-      "SourceID": "example-testgo",
-      "TargetID": "raw/code/example_test.go",
+      "ID": "examplego-cites-raw-code-example-go-caeae39f",
+      "SourceID": "examplego",
+      "TargetID": "raw/code/example.go",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -314,6 +365,15 @@
       "ID": "examplejs-cites-raw-code-example-js-2aad41a8",
       "SourceID": "examplejs",
       "TargetID": "raw/code/example.js",
+      "Relation": "cites",
+      "Evidence": "",
+      "SourceDoc": "",
+      "Confidence": 0
+    },
+    {
+      "ID": "examplepy-cites-raw-code-example-py-784ad240",
+      "SourceID": "examplepy",
+      "TargetID": "raw/code/example.py",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -332,6 +392,15 @@
       "ID": "fact-v2-cites-raw-contradiction-fact-v2-md-99c2132f",
       "SourceID": "fact-v2",
       "TargetID": "raw/contradiction/fact-v2.md",
+      "Relation": "cites",
+      "Evidence": "",
+      "SourceDoc": "",
+      "Confidence": 0
+    },
+    {
+      "ID": "frontmatter-cites-raw-notes-frontmatter-md-1dfb8cd8",
+      "SourceID": "frontmatter",
+      "TargetID": "raw/notes/frontmatter.md",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -368,6 +437,15 @@
       "ID": "kubernetes-k8s-cites-raw-alias-kubernetes-k8s-md-5ba5c906",
       "SourceID": "kubernetes-k8s",
       "TargetID": "raw/alias/kubernetes-k8s.md",
+      "Relation": "cites",
+      "Evidence": "",
+      "SourceDoc": "",
+      "Confidence": 0
+    },
+    {
+      "ID": "link-integrity-cites-raw-notes-link-integrity-md-98a01597",
+      "SourceID": "link-integrity",
+      "TargetID": "raw/notes/link-integrity.md",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -408,15 +486,6 @@
       "Evidence": "",
       "SourceDoc": "",
       "Confidence": 0
-    },
-    {
-      "ID": "tier-model-cites-raw-notes-tier-model-md-7a164171",
-      "SourceID": "tier-model",
-      "TargetID": "raw/notes/tier-model.md",
-      "Relation": "cites",
-      "Evidence": "",
-      "SourceDoc": "",
-      "Confidence": 0
     }
   ],
   "post_asof": "2025-06-01T00:00:00Z",
@@ -431,9 +500,9 @@
       "Confidence": 0.9
     },
     {
-      "ID": "api-gateway-cites-raw-alias-api-gateway-md-06c1dfed",
-      "SourceID": "api-gateway",
-      "TargetID": "raw/alias/api-gateway.md",
+      "ID": "b-links-c-cites-raw-multihop-b-links-c-md-934d4047",
+      "SourceID": "b-links-c",
+      "TargetID": "raw/multihop/b-links-c.md",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -447,6 +516,15 @@
       "Evidence": "It delegates key confirmation to the Gamma Proof step.",
       "SourceDoc": "raw/multihop/b-links-c.md",
       "Confidence": 0.9
+    },
+    {
+      "ID": "cache-economics-cites-raw-notes-cache-economics-md-ab53cd16",
+      "SourceID": "cache-economics",
+      "TargetID": "raw/notes/cache-economics.md",
+      "Relation": "cites",
+      "Evidence": "",
+      "SourceDoc": "",
+      "Confidence": 0
     },
     {
       "ID": "dated-2024-cites-raw-dates-dated-2024-md-f64f30e3",
@@ -476,9 +554,9 @@
       "Confidence": 0
     },
     {
-      "ID": "example-testgo-cites-raw-code-example_test-go-9e4f4b99",
-      "SourceID": "example-testgo",
-      "TargetID": "raw/code/example_test.go",
+      "ID": "examplego-cites-raw-code-example-go-caeae39f",
+      "SourceID": "examplego",
+      "TargetID": "raw/code/example.go",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -488,6 +566,15 @@
       "ID": "examplejs-cites-raw-code-example-js-2aad41a8",
       "SourceID": "examplejs",
       "TargetID": "raw/code/example.js",
+      "Relation": "cites",
+      "Evidence": "",
+      "SourceDoc": "",
+      "Confidence": 0
+    },
+    {
+      "ID": "examplepy-cites-raw-code-example-py-784ad240",
+      "SourceID": "examplepy",
+      "TargetID": "raw/code/example.py",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -506,6 +593,15 @@
       "ID": "fact-v2-cites-raw-contradiction-fact-v2-md-99c2132f",
       "SourceID": "fact-v2",
       "TargetID": "raw/contradiction/fact-v2.md",
+      "Relation": "cites",
+      "Evidence": "",
+      "SourceDoc": "",
+      "Confidence": 0
+    },
+    {
+      "ID": "frontmatter-cites-raw-notes-frontmatter-md-1dfb8cd8",
+      "SourceID": "frontmatter",
+      "TargetID": "raw/notes/frontmatter.md",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",
@@ -548,6 +644,15 @@
       "Confidence": 0
     },
     {
+      "ID": "link-integrity-cites-raw-notes-link-integrity-md-98a01597",
+      "SourceID": "link-integrity",
+      "TargetID": "raw/notes/link-integrity.md",
+      "Relation": "cites",
+      "Evidence": "",
+      "SourceDoc": "",
+      "Confidence": 0
+    },
+    {
       "ID": "mixed-scripts-cites-raw-unicode-mixed-scripts-md-c9ee0b5a",
       "SourceID": "mixed-scripts",
       "TargetID": "raw/unicode/mixed-scripts.md",
@@ -555,6 +660,15 @@
       "Evidence": "",
       "SourceDoc": "",
       "Confidence": 0
+    },
+    {
+      "ID": "triple:6cb70c493478d572",
+      "SourceID": "project-lighthouse",
+      "TargetID": "decentralized-lease",
+      "Relation": "implements",
+      "Evidence": "Project Lighthouse moved to a decentralized lease model in early 2025.",
+      "SourceDoc": "raw/contradiction/fact-v2.md",
+      "Confidence": 0.95
     },
     {
       "ID": "rtl-arabic-cites-raw-unicode-rtl-arabic-md-4e1784f6",
@@ -569,15 +683,6 @@
       "ID": "system-prompt-bait-cites-raw-adversarial-system-prompt-bait-md-9d05aed4",
       "SourceID": "system-prompt-bait",
       "TargetID": "raw/adversarial/system-prompt-bait.md",
-      "Relation": "cites",
-      "Evidence": "",
-      "SourceDoc": "",
-      "Confidence": 0
-    },
-    {
-      "ID": "tier-model-cites-raw-notes-tier-model-md-7a164171",
-      "SourceID": "tier-model",
-      "TargetID": "raw/notes/tier-model.md",
       "Relation": "cites",
       "Evidence": "",
       "SourceDoc": "",

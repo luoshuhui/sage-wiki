@@ -708,6 +708,7 @@ func ExtractTriplesPass(
 	var mu sync.Mutex
 	failures := 0
 	cancelled := false
+	guard := modelErrorGuardFromContext(ctx)
 
 	for i, s := range summaries {
 		wg.Add(1)
@@ -718,7 +719,7 @@ func ExtractTriplesPass(
 
 			// Checked after acquiring a slot too: a cancel while queued must not
 			// start a paid call.
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || guard.Tripped() {
 				mu.Lock()
 				cancelled = true
 				mu.Unlock()
@@ -783,10 +784,12 @@ func ExtractTriplesPass(
 				default:
 					failures++
 					log.Warn("triples: extraction failed", "source", s.SourcePath, "error", err)
+					guard.RecordError(err)
 				}
 				mu.Unlock()
 				return
 			}
+			guard.RecordSuccess()
 			results[i] = extraction{graph: graph, sourceDoc: sourceDoc, body: doc.Summary, ok: true}
 		}(i, s)
 	}

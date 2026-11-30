@@ -225,6 +225,9 @@ func clearAllCheckpoints(projectDir string) {
 			log.Warn("fresh: failed to remove checkpoint", "path", p, "error", err)
 		}
 	}
+	if err := os.RemoveAll(filepath.Join(projectDir, ".sage", "stage-summaries")); err != nil {
+		log.Warn("fresh: failed to remove stage-summaries", "error", err)
+	}
 }
 
 // retireBatchCheckpoint is the terminal step of every batch resume path

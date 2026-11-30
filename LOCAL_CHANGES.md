@@ -1,8 +1,8 @@
 # sage-wiki 本地定制修改记录
 
-日期：2026-11-25（最后更新：2026-11-29）  
+日期：2026-11-25（最后更新：2026-11-30）  
 源码仓库：`/Users/luoshuhui/工程/sage-wiki`  
-二进制安装路径：`/Users/luoshuhui/bin/sage-wiki`（带 `-tags webui` 构建，34,047,058 字节）
+二进制安装路径：`/Users/luoshuhui/bin/sage-wiki`（带 `-tags webui` 构建，34,113,426 字节）
 
 ## 概述
 
@@ -14,7 +14,7 @@
 4. 在 `-vv`（DEBUG）级别下输出每次 Embedding 与 LLM HTTP 请求的耗时、状态码及用量日志。
 5. 全编译模式（`compile`、`serve` 后台 Worker、`compile --re-extract`、`lint pipeline`）统一改为单文件端到端串行流水线，并实现 `<文件 + 阶段>` 即时落盘与跨模式断点续传。
 6. 新增 `compiler.summary_group_max_bytes` 配置项，限制单次摘要分组输入字节数并保证 UTF-8 安全切分，适配低上下文协议上限。
-7. 新增 `sage-wiki lint pipeline` 指令与独立巡检脚本 `scripts/pipeline_lint.py`，支持扫描处理节点异常/遗漏并由用户交互选择定点重置与重跑。
+7. 新增 `sage-wiki lint pipeline` 指令，支持扫描处理节点异常/遗漏并由用户交互选择定点重置与重跑（早期原型脚本 `scripts/pipeline_lint.py` 已移除）。
 8. 使 `language` 配置同时作用于提取阶段生成的概念文件名（支持中文/Unicode 概念标识符及标点清洗）。
 9. 新增 `compiler.max_consecutive_model_errors`（默认 `3`），连续模型调用失败达到阈值时立即熔断退出编译，避免在故障期间继续消耗后续文档配额。
 10. 在 Pass 2 概念提取后将 LLM 擅自改写的 `sources` 路径（删前缀、改标点或翻译书名）统一规范化回批次真实 `SourcePath`，避免 `lint pipeline` 误判 `zero_concepts_extracted`。
@@ -116,8 +116,6 @@
   - 新增 `sage-wiki lint pipeline` 子命令，列出异常文档及受损节点供用户交互编号选择（支持 `1,3`、`1-3`、`all`），也支持 `--dry-run`、`--all`、`--reset-only` 与 `--format json`。
 - **`internal/compiler/pipeline_lint_test.go`（新增）与 `cmd/sage-wiki/lint_pipeline_test.go`（新增）**
   - 覆盖异常扫描规则、编号解析、活跃租约保护、选择性修复恢复、CLI 交互与 JSON 输出测试。
-- **`scripts/pipeline_lint.py`（新增）**
-  - 保留早期独立 Python 巡检原型脚本，供按需独立排查参考。
 
 ### 八、`language` 配置作用于 Wiki 概念文件名
 
@@ -198,6 +196,37 @@
   - 透传 `Progress` 至 `summarizeChunks`、`synthesizeHierarchicalWithProgress`、`fullpipeline.go` Pass 2 及 `write.go` Pass 3，实时上报 `<书名> (group x/y)`、`<书名> (synthesizing N summaries)`、Pass 2 文档名与 Pass 3 概念名。
   - 新增 `TestSummarize_CustomChunkMinTokensAndProgress` 并同步更新 `scripts/determinism-allowlist.txt` 中偏移行号。
 
+### 十六、全量问题收口与 Web UI 可调宽侧边栏（2026-11-30 新增）
+
+- **`internal/compiler/reextract.go`、`reextract_test.go`、`cmd/sage-wiki/main.go`**
+  - 修复 `ReExtract` 将摘要文件名当作 `SourcePath` 的问题：优先解析 YAML frontmatter `source:` 并回退 `.manifest.json` 映射。
+  - 为 `ReExtract` 补齐 `WithContext`、`WithProgress`、`.sage/reextract-checkpoint.json` 与 `.sage/stage-concepts/` 断点续传、`compile_items` 状态同步、`DedupCache` 向量去重、`maybeCurateConcepts` 熔断记录以及 `--re-extract` 工作区排他锁与信号取消。
+- **`cmd/sage-wiki/main.go`、`cmd/sage-wiki/lint_pipeline.go`、`lint_pipeline_test.go`、`serve_deps_test.go`**
+  - 为启用后台 Worker 的 `serve --transport stdio|sse` 以及非 `--dry-run` 的 `sage-wiki lint pipeline` 补齐 `engine.AcquireWorkspaceLock` 工作区排他锁保护。
+- **`internal/compiler/progress.go`、`internal/serve/deps.go`、`internal/web/server.go`、`compile_progress_test.go`**
+  - 捕获后台 Worker 非取消退出错误并记录于 `Deps.WorkerError()` / `Progress.WorkerError()`，通过 `/api/compile/status` 返回 `worker_stopped`/`worker_error` 并推送 SSE `worker_stopped` 事件。
+- **`internal/compiler/model_errors.go`、`extract_triples.go`、`resolve_entities.go`、`communities.go`、`fullpipeline.go`**
+  - 通过上下文注入 `WithModelErrorGuard` 将 Pass 2b（三元组提取）与 Pass 4（实体消歧、社区摘要）统一接入连续模型错误熔断器。
+- **`web/src/App.tsx`、`web/src/components/Sidebar.tsx`、`web/src/lib/api.ts`、`internal/web/dist/*`**
+  - Web UI 左侧边栏支持拖拽右边框自由调节宽度（`220px ~ 720px`，双击重置默认 `288px`，持久化至 `localStorage`），进度栏当前文件名改为自然换行完整展示不再截断，并展示后台编译异常停止提示。
+  - 移除冗余锁文件 `web/pnpm-lock.yaml`，统一使用 `npm` 与 `web/package-lock.json` 构建。
+- **`internal/parity/*`、`internal/compiler/pipeline_serial.go`、`testdata/fixtures/openai/*`、`testdata/golden/*`**
+  - 按单文件串行流水线重录 235 份回放夹具与黄金产物/事件基线，补齐 `ShuffleSourcesForTest` 在串行流水线的测试缝，使 `internal/parity` 全部测试恢复通过。
+- **`docs/guides/configuration.md`、`README.md`、`internal/wiki/init.go`、删除 `scripts/pipeline_lint.py`**
+  - 同步补充新配置项与 `sage-wiki lint pipeline` 文档及 `init` 模板注释，删除硬编码个人路径的遗留脚本 `scripts/pipeline_lint.py`。
+
+### 十七、LLM 传输层 EOF 重试与 Pass 1 多组摘要组级断点续传（2026-11-30 新增）
+
+- **`internal/llm/structured.go`、`internal/llm/transport_retry_test.go`（新增）**
+  - 新增 `isRetryableTransportErr`，在 `doWithRetry` 中将 `http.Client.Do` 阶段的瞬态断连错误（`io.EOF`、`io.ErrUnexpectedEOF`、`ECONNRESET`、`EPIPE`、`ECONNABORTED`、`server closed idle connection`）纳入 4 次指数退避重试循环，同时对 `context.Canceled`、单次超时 `callTimeout` 与 `ECONNREFUSED` 保持快速失败。
+  - 新增 `TestDoWithRetry_RetriesTransportEOFAndRecovers` 与 `TestDoWithRetry_PreservesEOFWhenAllAttemptsDrop`。
+- **`internal/compiler/summarize.go`、`batch_state.go`、`pipeline_lint.go`、`pipeline.go`、`summarize_test.go`**
+  - 新增 `.sage/stage-summaries/<sha256[:8]>.json` 组级断点缓存（校验 `source_hash`、`context_hash`、`model`、`max_group_bytes`、`chunk_min_tokens`、`total_groups`），多组大书摘要每完成一组即时原子落盘，中断重跑直接从断点组续传；整书摘要写盘、`--force`、`--fresh`、删除源或 `lint pipeline` 重置 `summarized` 时自动清理对应缓存。
+  - 将 `ModelErrorGuard` 经上下文透传进 `summarizeChunksWithCache` 与 `synthesizeHierarchicalWithProgress`，单组/单层合成成功即调用 `RecordSuccess()` 清零连续失败计数，避免长文档偶发网络抖动误触发连续错误熔断。
+  - 新增 `TestSummarizeChunksWithCache_ResumesFromFailedGroupAndResetsGuard`，并同步更新 `scripts/determinism-allowlist.txt`。
+- **`internal/compiler/write.go`、`strip_links_test.go`、`internal/linter/passes.go`**
+  - 将全部 3 处双链正则由 `\[\[([^\]]+)\]\]` 收紧为 `\[\[([^\[\]\r\n]+)\]\]`（并在 `StripBrokenWikilinks` 复用包级 `wikilinkRe`），修复未闭合 `[[` 跨行连锁吞噬后续合法双链的问题，新增 `TestStripBrokenWikilinks_UnclosedBracketDoesNotCascade`。
+
 ---
 
 ## 仓库外项目配置与清单修复
@@ -215,21 +244,22 @@
 ### 1. 前端与二进制编译命令
 
 ```fish
-# 前端构建（使用 pnpm）
-pnpm --dir web install && pnpm --dir web run build
+# 前端构建（使用 npm，与上游 package-lock.json 一致）
+cd web && npm install && npm run build && cd ..
 
-# 编译带 Web UI 的纯 Go 二进制并安装到 ~/bin/sage-wiki
-CGO_ENABLED=0 go build -tags webui -ldflags="-s -w" -o sage-wiki ./cmd/sage-wiki
-and install -m 0755 ./sage-wiki /Users/luoshuhui/bin/sage-wiki
-and rm -f ./sage-wiki
+# 编译带 Web UI 的纯 Go 二进制并原子替换安装到 ~/bin/sage-wiki
+CGO_ENABLED=0 go build -tags webui -ldflags="-s -w" -o /Users/luoshuhui/bin/sage-wiki.new ./cmd/sage-wiki
+and chmod 0755 /Users/luoshuhui/bin/sage-wiki.new
+and mv -f /Users/luoshuhui/bin/sage-wiki.new /Users/luoshuhui/bin/sage-wiki
 ```
 
 ### 2. 测试与检查结果
 
-- `CGO_ENABLED=0 go test -count=1 ./pkg/engine/... ./internal/config/... ./internal/compiler/... ./internal/serve/... ./internal/linter/... ./cmd/sage-wiki/...`（2026-11-29 最新验证）：6 个核心包全量测试全部通过，无跳过。
-- 前期涉及包测试（`./internal/extract/...`、`./internal/embed/...`、`./internal/llm/...`、`./internal/web/...`、`./internal/pathsafe/...`、`./internal/prompts/...`）均在对应代码修改后验证通过。
-- `CGO_ENABLED=0 go vet ./...` 与 `bash scripts/check-determinism.sh`（2026-11-29 最新验证）：全部通过（`check-determinism: OK`）。
-- `/Users/luoshuhui/bin/sage-wiki --version`（2026-11-29 最新验证）：输出 `sage-wiki version dev`。
+- `CGO_ENABLED=0 go test -count=1 ./...`（2026-11-30 最新验证）：全仓库全部 Go 包测试均通过，含 `internal/parity` 全部黄金对拍/回放/事件/sabotage 测试。
+- `cd web && npm run build`（2026-11-30 最新验证）：`tsc -b` 与 `vite build` 零错误。
+- `CGO_ENABLED=0 go vet ./...` 与 `bash scripts/check-determinism.sh`（2026-11-30 最新验证）：全部通过（`check-determinism: OK`）。
+- `/Users/luoshuhui/bin/sage-wiki --version`（2026-11-30 最新验证）：输出 `sage-wiki version dev`。
+- 本地工作区复检（2026-11-30）：`HyperOS` 缺失的 1 篇概念文章已通过 `lint pipeline --all` 补齐（899 篇零异常）。
 - 真实 EPUB 提取实测：`Concepts of Modern Mathematics.epub` 提取 518,848 字符，`Causality： models, reasoning, and inference.epub` 提取 1,301,499 字符。
 
 ### 3. 常用运行与排查命令

@@ -229,7 +229,7 @@ The core surface; run `sage-wiki <command> --help` for flags.
 | `sage-wiki ingest <url\|path>` / `sage-wiki add-source <path>` | Add sources |
 | `sage-wiki source <show\|list>` / `sage-wiki coverage` | Inspect sources and compile coverage |
 | `sage-wiki status` / `sage-wiki doctor` / `sage-wiki diff` | Health, config validation, pending changes |
-| `sage-wiki lint [--fix]` / `sage-wiki list` / `sage-wiki write <summary\|article>` | Maintenance and manual writes |
+| `sage-wiki lint [--fix]` / `sage-wiki lint pipeline [--dry-run\|--all\|--reset-only]` / `sage-wiki list` / `sage-wiki write <summary\|article>` | Maintenance, pipeline node audit/repair, and manual writes |
 | `sage-wiki hub <init\|add\|remove\|search\|status\|list\|compile>` | Multi-project hub |
 | `sage-wiki learn "text"` / `sage-wiki capture "text"` / `sage-wiki scribe <session-file>` | Knowledge capture |
 | `sage-wiki skill <refresh\|preview> [--target <agent>]` | Generate or refresh agent skill files |

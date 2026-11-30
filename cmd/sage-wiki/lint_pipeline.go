@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/xoai/sage-wiki/internal/cli"
 	"github.com/xoai/sage-wiki/internal/compiler"
+	"github.com/xoai/sage-wiki/pkg/engine"
 )
 
 var lintPipelineCmd = &cobra.Command{
@@ -87,6 +88,12 @@ func runLintPipeline(cmd *cobra.Command, args []string) error {
 			selected = append(selected, report.Findings[idx])
 		}
 	}
+
+	unlock, lockErr := engine.AcquireWorkspaceLock(dir)
+	if lockErr != nil {
+		return fmt.Errorf("lint pipeline: workspace %s is already in use by another sage-wiki process (stop serve/compile first): %w", dir, lockErr)
+	}
+	defer unlock()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

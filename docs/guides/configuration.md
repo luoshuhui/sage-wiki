@@ -120,6 +120,9 @@ compiler:
   debounce_seconds: 2 # watch mode debounce
   summary_max_tokens: 4000
   article_max_tokens: 4000
+  # summary_group_max_bytes: 524288  # max bytes per Pass 1 summary chunk/group (default: 512KB)
+  # summary_chunk_min_tokens: 1000   # minimum tokens per Pass 1 chunk before splitting (default: 1000)
+  # max_consecutive_model_errors: 3  # consecutive LLM/embedding failures before halting compile/worker (default: 3)
   # temperature: 0            # compile sampling temperature 0-2 (default: explicit 0 —
                              # the deterministic setting; anything higher makes artifacts
                              # non-reproducible, see docs/determinism.md)

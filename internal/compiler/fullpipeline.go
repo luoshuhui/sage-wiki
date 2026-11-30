@@ -532,7 +532,8 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 	// zero-concept early return below — otherwise triples would silently never
 	// persist on an incremental compile where every concept dedup-merged, which
 	// is the ordinary case. Never fails the compile; see ExtractTriplesPass.
-	touched, supersessions, tripleTimeouts := ExtractTriplesPass(opts.Ctx, writeOntStore, successfulSummaries, concepts, cfg, client, false, opts.ProjectDir, mf, opts.TrustStore, opts.Prompts, opts.Budgets, opts.Sink)
+	passCtx := WithModelErrorGuard(opts.Ctx, opts.ModelErrors)
+	touched, supersessions, tripleTimeouts := ExtractTriplesPass(passCtx, writeOntStore, successfulSummaries, concepts, cfg, client, false, opts.ProjectDir, mf, opts.TrustStore, opts.Prompts, opts.Budgets, opts.Sink)
 	// SPEC-08 AC11: a per-doc budget expiry in the triples leg is a typed
 	// timeout — emit the event pair (compile_doc_finished{Skipped:true} +
 	// limit_exceeded) and force the run incomplete so the doc re-enters the
@@ -544,6 +545,9 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		emitDocTimeout(opts.Sink, opts.ProjectDir, opts.JobID, t.SourcePath, t.Err)
 		progress.ItemError(t.SourcePath, t.Err)
 	}
+	if opts.ModelErrors != nil && opts.ModelErrors.Tripped() {
+		return result
+	}
 
 	// Pass 4: entity resolution (P3-3, opt-in). Deferred rather than called
 	// inline because it must run AFTER Pass 3 — WriteArticles is what creates
@@ -554,7 +558,7 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 	// adds a third. The closure reads `touched` at return time, so Pass 3's
 	// contribution is included.
 	defer func() {
-		ResolveEntitiesPass(opts.Ctx, writeOntStore, touched, cfg, client, opts.Embedder, opts.Prompts,
+		ResolveEntitiesPass(passCtx, writeOntStore, touched, cfg, client, opts.Embedder, opts.Prompts,
 			events.BindWorkspace(opts.Sink, filepath.Base(opts.ProjectDir)))
 		// Second supersession trigger (P3-6): links applied above may have
 		// created alias forms the write-time trigger could not see.
@@ -563,7 +567,7 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		// CommunityStore (a store that predates P3-5) disables the pass.
 		cs, _ := writeOntStore.(store.CommunityStore)
 		if cs != nil {
-			CommunitiesPass(opts.Ctx, opts.ProjectDir, writeOntStore, cs, opts.MemStore, opts.VecStore, opts.Embedder, cfg, client)
+			CommunitiesPass(passCtx, opts.ProjectDir, writeOntStore, cs, opts.MemStore, opts.VecStore, opts.Embedder, cfg, client)
 		}
 	}()
 

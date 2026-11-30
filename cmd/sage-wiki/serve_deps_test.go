@@ -1,12 +1,14 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/xoai/sage-wiki/internal/serve"
 	"github.com/xoai/sage-wiki/internal/wiki"
+	"github.com/xoai/sage-wiki/pkg/engine"
 )
 
 func TestAssembleServeDeps_WorkerStartedWhenEnabled(t *testing.T) {
@@ -56,5 +58,30 @@ serve:
 	defer deps.Close()
 	if deps.WorkerEnabled() {
 		t.Error("worker constructed despite serve.worker.enabled: false")
+	}
+}
+
+func TestRunServe_MCPTransportAcquiresWorkspaceLockWhenWorkerEnabled(t *testing.T) {
+	dir := t.TempDir()
+	if err := wiki.InitGreenfield(dir, "test", "gpt-4o-mini"); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := engine.AcquireWorkspaceLock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	prevDir := projectDir
+	projectDir = dir
+	t.Cleanup(func() { projectDir = prevDir })
+
+	cmd := serveTestCmd()
+	if err := cmd.Flags().Set("transport", "stdio"); err != nil {
+		t.Fatal(err)
+	}
+	err = runServe(cmd, nil)
+	if !errors.Is(err, engine.ErrLocked) {
+		t.Fatalf("serve --transport stdio under active lock = %v, want engine.ErrLocked", err)
 	}
 }

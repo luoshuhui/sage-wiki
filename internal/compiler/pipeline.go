@@ -524,6 +524,7 @@ func Compile(projectDir string, opts CompileOpts) (result *CompileResult, err er
 	for _, removedPath := range run.diff.Removed {
 		if _, stillKnown := run.mf.Sources[removedPath]; !stillKnown {
 			removeStageConcepts(projectDir, removedPath)
+			removeStageSummaries(projectDir, removedPath)
 			deletable = append(deletable, removedPath)
 			continue
 		}

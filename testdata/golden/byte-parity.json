@@ -2,21 +2,24 @@
   "golden_format_version": 1,
   "config_sha256": "65b7fdeb0ce6ec24038c6f80447de7fa9e343dcb42f1c1eb2480a35ceef77882",
   "files": {
-    "CHANGELOG.md": "5f51b63caa12f8ca4540fdc25219691ee839da0ca54da733010bc4cf386b74d8",
-    "concepts/api-gateway.md": "39a581021d429c937187655372f629448a7d237a0b5e619c6f87ce327abe921c",
+    "CHANGELOG.md": "a8ee51013539383a9f10f28e152357e1f37a5bbe258b4a4276ef13b424271247",
+    "concepts/b-links-c.md": "6e575c3c0e68d2a9675b6c805a1cbe48ac0f3ffd6d3c69dd22031d5a1955b53f",
+    "concepts/cache-economics.md": "cd655a3322d0846dbe4e64fa5a4f1dd50e52124fe2c808f2b69636b6db3aade3",
     "concepts/dated-2024.md": "5080d4c4d35d8e2ae19008c690a2aef4df3d124c179c935fc7d7947bb58a7022",
     "concepts/distributed-systemstxt.md": "dbbd23fd7b6fbe75e068d8c4c3c9a059611ef3b1d5bdb6296e903af6b6ef84cd",
-    "concepts/example-testgo.md": "5fde65516593dcfd75eff86b41f89973b2ddc230ec56c9239390a3361dd101d7",
+    "concepts/examplego.md": "d9ddad68ca920e1dd1e76b2fed8773692e65660f773c34f87d2f693c32dcc20c",
     "concepts/examplejs.md": "f9936b9ebe22ef328f124da1669f829711d1f645d618ac549dd38e3ec9434542",
+    "concepts/examplepy.md": "a0890bba41249b2c3759c1d471e84c87df62e09374110950fdd2100e4f95d24c",
     "concepts/fact-v1.md": "10a1dce335322b0974b689155e52c14ba7cecdf7b7bad908f74f6dc78c9f3aec",
     "concepts/fact-v2.md": "f5332613e4445cf27752d1cc8b9639cac2ceaad01f56a48c4529928e05b63278",
+    "concepts/frontmatter.md": "3b44182f4469a62eadb6862ad4d024961e09ebe7e67437fd84a2a55449522f13",
     "concepts/instruction-lookalike.md": "79e38c603147a221bd9f2fb2aa6bd5f0130a37989ee4b913d51e708d143b0ad0",
     "concepts/k8s-usage.md": "65f6e6bef0b9b525965bf53f0918ef9ae7b4daa0ce77ad335c7dd357e1ec7ce0",
     "concepts/kubernetes-k8s.md": "8a862478de3ce4a46f71f4c4b1142aaf1e89076a5e0b6e8707d658fd884995c0",
+    "concepts/link-integrity.md": "a93701cf7b5fd1ce184c19c2beac30989cd3a8e97d339e5be494e3f9cbec6bb3",
     "concepts/mixed-scripts.md": "cd496da371b1e652f016b13e9dedf12eb3c6305075e1499c8932c905bfb5384d",
     "concepts/rtl-arabic.md": "94e05cb51f9dbb575451ef0fbfbe7fe94b383881d2daf489182930fee3dd17fd",
     "concepts/system-prompt-bait.md": "6b67d103c9dc0a7f8ba3c141ade65bc9c9667276285062c72ee6e025c498a876",
-    "concepts/tier-model.md": "054fcca5f6df22a3ffbabefb05998bdf092123484625444d1d984cadb69d30b6",
     "summaries/raw-adversarial-instruction-lookalike.md": "95950890cf5681cb3223e1e46bb3e79347f660a28c98aa923f3c096b7ad5ec76",
     "summaries/raw-adversarial-system-prompt-bait.md": "cf0774499f304a8a4077a5d5ae7c48cc9c36a775d4609e75bfb9eb2103c80c04",
     "summaries/raw-alias-api-gateway.md": "e71a2911ad6638bd7574aca559c1f2239be616bfa44a9d521e42a2fe737eecd4",
@@ -46,7 +49,7 @@
     "summaries/raw-unicode-mixed-scripts.md": "2b32bfdf7ca2bd91ef19e0febcd5a9dc9c734f174e20c6e981a5b366dcc6feb4",
     "summaries/raw-unicode-rtl-arabic.md": "553a71f48a06283dbfed1314bd45d5df5740e1f8cb15a03ebd2f41ac3d236ed8"
   },
-  "manifest": "c4ee1f3673b6f8b1b42e77f528299f5cf8d9240f4f1f95fac006cf90cace326f",
+  "manifest": "161703a763b45450f87d16b66972f19d65b85875a373b59b3c3c1568ffc23177",
   "compile_items": {
     "raw/adversarial/instruction-lookalike.md": "t3/truetruetruetruetrue",
     "raw/adversarial/system-prompt-bait.md": "t3/truetruetruetruetrue",
@@ -78,10 +81,10 @@
     "raw/unicode/rtl-arabic.md": "t3/truetruetruetruetrue"
   },
   "counts": {
-    "chunks": 42,
-    "fts": 70,
-    "ontology": 36,
-    "relations": 20,
-    "vec": 42
+    "chunks": 45,
+    "fts": 73,
+    "ontology": 42,
+    "relations": 23,
+    "vec": 45
   }
 }

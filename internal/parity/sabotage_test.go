@@ -23,17 +23,18 @@ func TestSabotage_MapOrderFailsByteParity(t *testing.T) {
 	}
 	defer func() { compiler.ShuffleSourcesForTest = nil }()
 
-	replay, err := NewReplayServer(filepath.Join("..", "..", "testdata", "fixtures", "openai"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer replay.Close()
+	// Use the deterministic scripted origin for the sabotaged build so
+	// reversed source ordering succeeds end-to-end and genuinely flips
+	// order-dependent outputs (e.g. dedup winners) instead of failing on a
+	// replay cache miss.
+	origin := NewOriginServer()
+	defer origin.Close()
 	ws := filepath.Join(t.TempDir(), "ws")
-	if err := BuildWorkspace(filepath.Join("..", "..", "testdata", "golden-corpus"), ws, replay.URL(), readGoldenConfigForSabotage(t)); err != nil {
+	if err := BuildWorkspace(filepath.Join("..", "..", "testdata", "golden-corpus"), ws, origin.URL, readGoldenConfigForSabotage(t)); err != nil {
 		t.Fatalf("sabotaged build: %v", err)
 	}
 
-	err = CheckByteParity(ws, goldenConfigPath(), goldenPath("byte-parity.json"))
+	err := CheckByteParity(ws, goldenConfigPath(), goldenPath("byte-parity.json"))
 	if err == nil {
 		t.Fatal("sabotaged source order must fail byte parity")
 	}
@@ -50,6 +51,11 @@ func TestSabotage_MapOrderFailsByteParity(t *testing.T) {
 	// mode falls back to the private rebuild.
 	cleanWS := suiteWS
 	if cleanWS == "" {
+		replay, rerr := NewReplayServer(filepath.Join("..", "..", "testdata", "fixtures", "openai"))
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		defer replay.Close()
 		cleanWS = filepath.Join(t.TempDir(), "ws2")
 		if err := BuildWorkspace(filepath.Join("..", "..", "testdata", "golden-corpus"), cleanWS, replay.URL(), readGoldenConfigForSabotage(t)); err != nil {
 			t.Fatalf("clean build: %v", err)

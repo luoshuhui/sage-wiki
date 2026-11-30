@@ -393,6 +393,7 @@ func RepairPipelineIssues(ctx context.Context, projectDir string, selected []Pip
 	if len(deletePaths) > 0 {
 		for _, p := range deletePaths {
 			removeStageConcepts(projectDir, p)
+			removeStageSummaries(projectDir, p)
 		}
 		if err := itemStore.DeleteByPaths(deletePaths); err != nil {
 			return nil, fmt.Errorf("pipeline repair: delete missing source items: %w", err)
@@ -411,10 +412,13 @@ func RepairPipelineIssues(ctx context.Context, projectDir string, selected []Pip
 			if err := resetItemSQL(tx, f.SourcePath, f.ResetPasses, nowStr); err != nil {
 				return err
 			}
-			if hasAnyPass(f.ResetPasses, "summarized") && f.SummaryPath != "" {
-				sumAbs := filepath.Join(projectDir, filepath.FromSlash(f.SummaryPath))
-				if rmErr := os.Remove(sumAbs); rmErr != nil && !os.IsNotExist(rmErr) {
-					log.Warn("pipeline repair: remove broken summary failed", "path", sumAbs, "error", rmErr)
+			if hasAnyPass(f.ResetPasses, "summarized") {
+				removeStageSummaries(projectDir, f.SourcePath)
+				if f.SummaryPath != "" {
+					sumAbs := filepath.Join(projectDir, filepath.FromSlash(f.SummaryPath))
+					if rmErr := os.Remove(sumAbs); rmErr != nil && !os.IsNotExist(rmErr) {
+						log.Warn("pipeline repair: remove broken summary failed", "path", sumAbs, "error", rmErr)
+					}
 				}
 			}
 			if hasAnyPass(f.ResetPasses, "extracted") {

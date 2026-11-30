@@ -991,6 +991,10 @@ func (s *WebServer) handleCompileStatus(w http.ResponseWriter, r *http.Request) 
 		resp["phase_done"] = snap.Done
 		resp["phase_total"] = snap.Total
 		resp["phase_errors"] = snap.Errors
+		if werr := s.progress.WorkerError(); werr != "" {
+			resp["worker_stopped"] = true
+			resp["worker_error"] = werr
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)

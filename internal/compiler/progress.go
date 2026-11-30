@@ -44,6 +44,10 @@ type Progress struct {
 	// Event subscribers (P2-3). Sends are non-blocking: a full subscriber
 	// buffer drops the event rather than stalling the pipeline.
 	subs map[chan ProgressEvent]struct{}
+
+	// workerErr records a fatal background worker exit (e.g. circuit breaker
+	// tripped after consecutive model errors) so HTTP status and SSE surface it.
+	workerErr string
 }
 
 // Subscribe registers a buffered event channel and returns an unsubscribe
@@ -291,6 +295,41 @@ func (p *Progress) Snapshot() ProgressEvent {
 		Total:  p.total,
 		Errors: p.errors,
 	}
+}
+
+// SetWorkerError records a fatal worker error and broadcasts a worker_stopped
+// event to SSE subscribers.
+func (p *Progress) SetWorkerError(err error) {
+	if p == nil || err == nil {
+		return
+	}
+	msg := err.Error()
+	p.mu.Lock()
+	p.workerErr = msg
+	p.phase = ""
+	p.current = ""
+	p.mu.Unlock()
+	p.emit(ProgressEvent{Type: "worker_stopped", Detail: msg})
+}
+
+// ClearWorkerError resets any previously recorded worker error.
+func (p *Progress) ClearWorkerError() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.workerErr = ""
+	p.mu.Unlock()
+}
+
+// WorkerError returns the last fatal worker error message, or empty if healthy.
+func (p *Progress) WorkerError() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.workerErr
 }
 
 // QueueEvent reports a durable-queue transition (P2-3, spec C6): kind is

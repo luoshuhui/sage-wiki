@@ -2,7 +2,10 @@ package compiler
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -157,7 +160,8 @@ func Summarize(opts SummarizeOpts) []SummaryResult {
 				unitCtx, cancelUnit = budget.UnitContext(opts.Ctx)
 			}
 			start := time.Now()
-			result := summarizeOneWithProgress(unitCtx, opts.ProjectDir, opts.OutputDir, info, opts.Client, opts.Model, opts.MaxTokens, opts.SummaryChunkMinTokens, opts.UserTZ, opts.Language, opts.SummaryNaming, opts.SourceRoots, opts.Prompts, opts.Temperature, opts.ForceRegenerate, opts.ContextHash, opts.SummaryGroupMaxBytes, opts.Progress, opts.ExtractOpts...)
+			sumCtx := WithModelErrorGuard(unitCtx, opts.ModelErrors)
+			result := summarizeOneWithProgress(sumCtx, opts.ProjectDir, opts.OutputDir, info, opts.Client, opts.Model, opts.MaxTokens, opts.SummaryChunkMinTokens, opts.UserTZ, opts.Language, opts.SummaryNaming, opts.SourceRoots, opts.Prompts, opts.Temperature, opts.ForceRegenerate, opts.ContextHash, opts.SummaryGroupMaxBytes, opts.Progress, opts.ExtractOpts...)
 			if budget != nil {
 				budgetTimedOut := budget.finishUnit(unitCtx, time.Since(start), result.Error)
 				cancelUnit()
@@ -374,7 +378,10 @@ func summarizeOneWithProgress(
 		if len(chunks) == 0 {
 			chunks = []extract.Chunk{{Index: 0, Text: content.Text}}
 		}
-		chunkSummaries, err := summarizeChunks(ctx, chunks, info, templateName, content.Type, client, model, maxTokens, chunkMinTokens, maxGroupBytes, language, pr, temp, progress)
+		if regenerate {
+			removeStageSummaries(projectDir, info.Path)
+		}
+		chunkSummaries, err := summarizeChunksWithCache(ctx, projectDir, contextHash, chunks, info, templateName, content.Type, client, model, maxTokens, chunkMinTokens, maxGroupBytes, language, pr, temp, progress)
 		if err != nil {
 			result.Error = err
 			return result
@@ -445,6 +452,7 @@ chunk_count: %d
 		result.Error = fmt.Errorf("write summary: %w", err)
 		return result
 	}
+	removeStageSummaries(projectDir, info.Path)
 
 	result.SummaryPath = summaryPath
 	result.Summary = summaryText
@@ -497,11 +505,96 @@ const (
 	synthesisGroupSize = 8
 )
 
+type stageSummariesRecord struct {
+	SourceHash     string   `json:"source_hash"`
+	ContextHash    string   `json:"context_hash,omitempty"`
+	Model          string   `json:"model"`
+	MaxGroupBytes  int      `json:"max_group_bytes"`
+	ChunkMinTokens int      `json:"chunk_min_tokens"`
+	TotalGroups    int      `json:"total_groups"`
+	Summaries      []string `json:"summaries"`
+}
+
+func stageSummariesPath(projectDir, sourcePath string) string {
+	h := sha256.Sum256([]byte(sourcePath))
+	return filepath.Join(projectDir, ".sage", "stage-summaries", hex.EncodeToString(h[:8])+".json")
+}
+
+func loadStageSummaries(projectDir, sourcePath string, want stageSummariesRecord) []string {
+	out := make([]string, want.TotalGroups)
+	if projectDir == "" || sourcePath == "" || want.TotalGroups <= 1 {
+		return out
+	}
+	data, err := os.ReadFile(stageSummariesPath(projectDir, sourcePath))
+	if err != nil {
+		return out
+	}
+	var rec stageSummariesRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return out
+	}
+	if rec.TotalGroups != want.TotalGroups || len(rec.Summaries) != want.TotalGroups {
+		return out
+	}
+	if rec.SourceHash != want.SourceHash || rec.Model != want.Model ||
+		rec.MaxGroupBytes != want.MaxGroupBytes || rec.ChunkMinTokens != want.ChunkMinTokens {
+		return out
+	}
+	if want.ContextHash != "" && rec.ContextHash != want.ContextHash {
+		return out
+	}
+	copy(out, rec.Summaries)
+	return out
+}
+
+func saveStageSummaries(projectDir, sourcePath string, rec stageSummariesRecord) error {
+	if projectDir == "" || sourcePath == "" || rec.TotalGroups <= 1 {
+		return nil
+	}
+	p := stageSummariesPath(projectDir, sourcePath)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(p, data, 0o644)
+}
+
+func removeStageSummaries(projectDir, sourcePath string) {
+	if projectDir == "" || sourcePath == "" {
+		return
+	}
+	_ = os.Remove(stageSummariesPath(projectDir, sourcePath))
+}
+
 // summarizeChunks summarizes each chunk with a minimum token budget.
 // When the budget per chunk would fall below minChunkTokenBudget, chunks
 // are grouped together to maintain quality.
 func summarizeChunks(
 	ctx context.Context,
+	chunks []extract.Chunk,
+	info SourceInfo,
+	templateName string,
+	sourceType string,
+	client *llm.Client,
+	model string,
+	maxTokens int,
+	chunkMinTokens int,
+	maxGroupBytes int,
+	language string,
+	pr *prompts.Registry,
+	temp *float64,
+	progress *Progress,
+) ([]string, error) {
+	return summarizeChunksWithCache(ctx, "", "", chunks, info, templateName, sourceType, client, model, maxTokens, chunkMinTokens, maxGroupBytes, language, pr, temp, progress)
+}
+
+func summarizeChunksWithCache(
+	ctx context.Context,
+	projectDir string,
+	contextHash string,
 	chunks []extract.Chunk,
 	info SourceInfo,
 	templateName string,
@@ -526,8 +619,31 @@ func summarizeChunks(
 		return nil, fmt.Errorf("summarize: no chunk groups for %q", info.Path)
 	}
 
-	var summaries []string
+	cacheMeta := stageSummariesRecord{
+		SourceHash:     info.Hash,
+		ContextHash:    contextHash,
+		Model:          model,
+		MaxGroupBytes:  maxGroupBytes,
+		ChunkMinTokens: chunkMinTokens,
+		TotalGroups:    len(groups),
+	}
+	summaries := loadStageSummaries(projectDir, info.Path, cacheMeta)
+	reusedCount := 0
+	for _, s := range summaries {
+		if s != "" {
+			reusedCount++
+		}
+	}
+	if reusedCount > 0 {
+		log.Info("reusing staged group summaries", "source", info.Path, "reused", reusedCount, "total_groups", len(groups))
+	}
+
+	guard := modelErrorGuardFromContext(ctx)
 	for gi, group := range groups {
+		if summaries[gi] != "" {
+			log.Debug("skipping cached group summary", "source", info.Path, "group", fmt.Sprintf("%d/%d", gi+1, len(groups)))
+			continue
+		}
 		if progress != nil {
 			progress.ItemStart(fmt.Sprintf("%s (group %d/%d)", filepath.Base(info.Path), gi+1, len(groups)))
 		}
@@ -576,7 +692,12 @@ func summarizeChunks(
 				gi, info.Path, group[0].Index, group[len(group)-1].Index, resp.EmptyContentDetails())
 		}
 
-		summaries = append(summaries, resp.Content)
+		guard.RecordSuccess()
+		summaries[gi] = resp.Content
+		cacheMeta.Summaries = summaries
+		if serr := saveStageSummaries(projectDir, info.Path, cacheMeta); serr != nil {
+			log.Warn("stage summaries: save failed", "source", info.Path, "group", gi+1, "error", serr)
+		}
 	}
 
 	return summaries, nil
@@ -757,6 +878,7 @@ func synthesizeHierarchicalWithProgress(ctx context.Context, summaries []string,
 					sourcePath, resp.EmptyContentDetails())
 			}
 
+			modelErrorGuardFromContext(ctx).RecordSuccess()
 			nextLevel = append(nextLevel, resp.Content)
 		}
 

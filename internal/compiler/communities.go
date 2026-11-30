@@ -183,11 +183,12 @@ func CommunitiesPass(
 		log.Warn("communities: relations read failed", "error", err)
 		return
 	}
+	guard := modelErrorGuardFromContext(ctx)
 	for _, c := range current {
 		if c.MemberCount < minMembers {
 			continue
 		}
-		if err := ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil || guard.Tripped() {
 			return
 		}
 		members := membersOf[c.ID]
@@ -197,6 +198,9 @@ func CommunitiesPass(
 		}
 		summary := summarizeCommunity(ctx, client, model, ccfg.MaxTokensOrDefault(), cfg.Compiler.CompileTemperature(), c, members, allRels)
 		if summary == "" {
+			if guard.Tripped() {
+				return
+			}
 			continue // empty/failed — retried next compile (hash still stale)
 		}
 		if err := cs.SetSummary(c.ID, summary, hash, model); err != nil {
@@ -207,7 +211,10 @@ func CommunitiesPass(
 		if err := writeCommunityFile(outDir, c, members, summary, keywords); err != nil {
 			log.Warn("communities: file write failed", "id", c.ID, "error", err)
 		}
-		indexCommunity(mem, vec, embedder, c, summary)
+		indexCommunity(ctx, cfg, mem, vec, embedder, c, summary)
+		if guard.Tripped() {
+			return
+		}
 	}
 	log.Info("communities detected", "levels", len(levels), "communities", len(rows))
 }
@@ -293,18 +300,24 @@ Relations:
 Respond with the summary paragraph, then "Keywords:" followed by a comma-separated list.`,
 		strings.Join(members, ", "), strings.Join(lines, "\n"))
 
+	guard := modelErrorGuardFromContext(ctx)
 	resp, err := client.ChatCompletionCtx(ctx, []llm.Message{
 		{Role: "user", Content: prompt},
 	}, llm.CallOpts{Model: model, MaxTokens: maxTokens, Temperature: temp})
 	if err != nil {
 		log.Warn("communities: summary LLM failed", "id", c.ID, "error", err)
+		if ctx.Err() == nil {
+			guard.RecordError(err)
+		}
 		return ""
 	}
 	content := strings.TrimSpace(resp.Content)
 	if content == "" {
 		log.Warn("communities: empty summary", "id", c.ID, "details", resp.EmptyContentDetails())
+		guard.RecordError(fmt.Errorf("communities: empty summary for %s", c.ID))
 		return ""
 	}
+	guard.RecordSuccess()
 	// The body is unsanitized LLM output written to disk: strip lines that
 	// look like frontmatter delimiters so no future consumer that splits on
 	// --- ever re-parses a fake block (frontmatter itself is quoted safely).
@@ -356,7 +369,7 @@ func writeCommunityFile(outputDir string, c store.Community, members []string, s
 
 // indexCommunity upserts the summary into the FTS + vector indexes
 // (delete-then-add: mem.Add errors on an existing ID).
-func indexCommunity(mem store.EntryStore, vec store.VectorStore, embedder embed.Embedder, c store.Community, summary string) {
+func indexCommunity(ctx context.Context, cfg *config.Config, mem store.EntryStore, vec store.VectorStore, embedder embed.Embedder, c store.Community, summary string) {
 	docID := "community:" + c.ID
 	if mem != nil {
 		_ = mem.Delete(docID) // absent is fine
@@ -367,11 +380,16 @@ func indexCommunity(mem store.EntryStore, vec store.VectorStore, embedder embed.
 	if embedder == nil || vec == nil {
 		return
 	}
+	guard := modelErrorGuardFromContext(ctx)
 	v, err := embedder.Embed(summary)
 	if err != nil {
 		log.Warn("communities: embed failed", "id", c.ID, "error", err)
+		if !isIgnoredAutoEmbedError(cfg, err) {
+			guard.RecordError(err)
+		}
 		return
 	}
+	guard.RecordSuccess()
 	_ = vec.Delete(docID)
 	if err := vec.Upsert(docID, v); err != nil {
 		log.Warn("communities: vector index failed", "id", c.ID, "error", err)

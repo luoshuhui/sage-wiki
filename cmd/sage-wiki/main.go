@@ -520,7 +520,16 @@ func runCompile(cmd *cobra.Command, args []string) error {
 
 	reExtract, _ := cmd.Flags().GetBool("re-extract")
 	if reExtract {
-		result, err := compiler.ReExtract(dir)
+		unlock, lockErr := engine.AcquireWorkspaceLock(dir)
+		if lockErr != nil {
+			return fmt.Errorf("re-extract: workspace %s is already in use by another sage-wiki process: %w", dir, lockErr)
+		}
+		defer unlock()
+
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+
+		result, err := compiler.ReExtract(dir, compiler.WithContext(ctx), compiler.WithProgress(compiler.NewProgress()))
 		if err != nil {
 			return err
 		}
@@ -702,12 +711,24 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	addr, _ := cmd.Flags().GetString("addr")
 	uiEarly, _ := cmd.Flags().GetBool("ui")
-	if uiEarly && !useHTTPMode(addr, cmd.Flags().Changed("transport"), uiEarly) {
-		unlock, lockErr := engine.AcquireWorkspaceLock(dir)
-		if lockErr != nil {
-			return fmt.Errorf("serve --ui: workspace %s is already in use by another sage-wiki process: %w", dir, lockErr)
+	if !useHTTPMode(addr, cmd.Flags().Changed("transport"), uiEarly) {
+		needLock := uiEarly
+		if !needLock {
+			if cfg, cfgErr := config.Load(resolveConfigPath(dir)); cfgErr == nil && cfg.Serve.WorkerEnabled() {
+				needLock = true
+			}
 		}
-		defer unlock()
+		if needLock {
+			unlock, lockErr := engine.AcquireWorkspaceLock(dir)
+			if lockErr != nil {
+				mode := "serve"
+				if uiEarly {
+					mode = "serve --ui"
+				}
+				return fmt.Errorf("%s: workspace %s is already in use by another sage-wiki process: %w", mode, dir, lockErr)
+			}
+			defer unlock()
+		}
 	}
 
 	// Heal any file<->DB drift once at server start, before either server is
@@ -717,8 +738,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// HTTP mode (SPEC-02): --addr set, OR bare `serve` with no --transport
 	// and no --ui. Takes the workspace lock; REST + streamable MCP +
-	// metrics on one listener. --transport stdio|sse keep the
-	// pre-existing lock-free behavior; --ui holds the workspace lock above.
+	// metrics on one listener. Non-HTTP modes acquire the lock above whenever
+	// --ui or serve.worker is enabled.
 	if useHTTPMode(addr, cmd.Flags().Changed("transport"), uiEarly) {
 		if addr == "" {
 			addr = "127.0.0.1:8484"

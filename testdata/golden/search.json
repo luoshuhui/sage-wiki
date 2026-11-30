@@ -12,47 +12,47 @@
         {
           "doc": "src:raw/notes/cache-economics.md",
           "rank": 2,
-          "score": 0.9763374043312107
+          "score": 0.9749320250769908
         },
         {
           "doc": "src:raw/unicode/mixed-scripts.md",
           "rank": 3,
-          "score": 0.9580530605914838
+          "score": 0.9581562417239401
         },
         {
           "doc": "src:raw/alias/api-gateway.md",
           "rank": 4,
-          "score": 0.9526548257730882
-        },
-        {
-          "doc": "src:raw/alias/k8s-usage.md",
-          "rank": 5,
-          "score": 0.9447602126812085
+          "score": 0.9514788959939798
         },
         {
           "doc": "src:raw/unicode/emoji.md",
+          "rank": 5,
+          "score": 0.9434042958307131
+        },
+        {
+          "doc": "src:raw/alias/k8s-usage.md",
           "rank": 6,
-          "score": 0.9447010436204524
+          "score": 0.9431457966370568
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
           "rank": 7,
-          "score": 0.2935392040122702
+          "score": 0.2952769571354741
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
           "rank": 8,
-          "score": 0.286756440432943
+          "score": 0.2885108778062297
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
           "rank": 9,
-          "score": 0.2707435747808823
+          "score": 0.27253740062053017
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
           "rank": 10,
-          "score": 0.25587968085540863
+          "score": 0.2577100689193706
         }
       ]
     },
@@ -67,47 +67,47 @@
         {
           "doc": "src:raw/code/example.go",
           "rank": 2,
-          "score": 0.9830415777288495
+          "score": 0.9834944142613979
         },
         {
           "doc": "src:raw/alias/kubernetes-k8s.md",
           "rank": 3,
-          "score": 0.9389320205646443
+          "score": 0.9385475045121705
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
           "rank": 4,
-          "score": 0.28807751882778143
+          "score": 0.29124176902837046
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
           "rank": 5,
-          "score": 0.27192232247243975
+          "score": 0.27510578594986207
         },
         {
           "doc": "wiki/concepts/rtl-arabic.md",
           "rank": 6,
-          "score": 0.2658005183888432
+          "score": 0.2689912624906535
         },
         {
           "doc": "wiki/concepts/dated-2024.md",
           "rank": 7,
-          "score": 0.25410934956785564
+          "score": 0.25731399790568527
         },
         {
-          "doc": "wiki/concepts/tier-model.md",
+          "doc": "wiki/concepts/cache-economics.md",
           "rank": 8,
-          "score": 0.232717313728007
+          "score": 0.24906664165882786
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 9,
-          "score": 0.22535856977820415
+          "score": 0.22859741124368893
         },
         {
-          "doc": "wiki/concepts/fact-v1.md",
+          "doc": "wiki/concepts/b-links-c.md",
           "rank": 10,
-          "score": 0.21588118732794437
+          "score": 0.22144886530760435
         }
       ]
     },
@@ -122,47 +122,47 @@
         {
           "doc": "src:raw/code/example.js",
           "rank": 2,
-          "score": 0.9980097832633336
-        },
-        {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 3,
-          "score": 0.29390694459659095
+          "score": 0.9984262258290052
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
-          "rank": 4,
-          "score": 0.27127430815500125
+          "rank": 3,
+          "score": 0.2807501595561884
         },
         {
           "doc": "wiki/concepts/mixed-scripts.md",
-          "rank": 5,
-          "score": 0.2533814814375236
+          "rank": 4,
+          "score": 0.2623299580008011
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
+          "rank": 5,
+          "score": 0.23550216701466553
+        },
+        {
+          "doc": "wiki/concepts/b-links-c.md",
           "rank": 6,
-          "score": 0.2272701205958604
+          "score": 0.22804128690524683
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
           "rank": 7,
-          "score": 0.21762334172909603
+          "score": 0.2209186986584012
+        },
+        {
+          "doc": "wiki/concepts/link-integrity.md",
+          "rank": 8,
+          "score": 0.2097285600157612
         },
         {
           "doc": "wiki/concepts/examplejs.md",
-          "rank": 8,
-          "score": 0.20213785496714076
-        },
-        {
-          "doc": "wiki/concepts/tier-model.md",
           "rank": 9,
-          "score": 0.19192379534525725
+          "score": 0.20129807581762063
         },
         {
-          "doc": "wiki/concepts/example-testgo.md",
+          "doc": "wiki/concepts/frontmatter.md",
           "rank": 10,
-          "score": 0.18418806786403027
+          "score": 0.18753970149940188
         }
       ]
     },
@@ -170,54 +170,54 @@
       "q": "mesoscale weather modeling ensemble",
       "expect": [
         {
-          "doc": "wiki/concepts/tier-model.md",
+          "doc": "src:raw/dates/dated-2024.md",
           "rank": 1,
           "score": 1
         },
         {
-          "doc": "src:raw/dates/dated-2024.md",
-          "rank": 2,
-          "score": 0.9274585127756803
-        },
-        {
           "doc": "src:raw/contradiction/fact-v2.md",
-          "rank": 3,
-          "score": 0.9017436304593129
+          "rank": 2,
+          "score": 0.9903661067306913
         },
         {
           "doc": "src:raw/text/plain.txt",
-          "rank": 4,
-          "score": 0.888073373064146
+          "rank": 3,
+          "score": 0.961419119788232
         },
         {
           "doc": "src:raw/adversarial/system-prompt-bait.md",
-          "rank": 5,
-          "score": 0.8519863581478712
+          "rank": 4,
+          "score": 0.932156842559953
         },
         {
           "doc": "wiki/summaries/raw-contradiction-fact-v2.md",
-          "rank": 6,
-          "score": 0.4416767556446574
+          "rank": 5,
+          "score": 0.4839927143675269
         },
         {
           "doc": "wiki/summaries/raw-notes-tier-model.md",
-          "rank": 7,
-          "score": 0.4393477041780768
+          "rank": 6,
+          "score": 0.48266391248213414
         },
         {
           "doc": "src:raw/notes/tier-model.md",
-          "rank": 8,
-          "score": 0.42608710471212874
+          "rank": 7,
+          "score": 0.46694250202936477
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
-          "rank": 9,
-          "score": 0.23624700754483727
+          "rank": 8,
+          "score": 0.25754162230833494
         },
         {
           "doc": "wiki/concepts/examplejs.md",
+          "rank": 9,
+          "score": 0.23580440333929292
+        },
+        {
+          "doc": "wiki/concepts/link-integrity.md",
           "rank": 10,
-          "score": 0.21611723711203168
+          "score": 0.22117106423287614
         }
       ]
     },
@@ -225,54 +225,54 @@
       "q": "prefix caching input tokens",
       "expect": [
         {
-          "doc": "src:raw/notes/cache-economics.md",
+          "doc": "wiki/concepts/cache-economics.md",
           "rank": 1,
           "score": 1
         },
         {
-          "doc": "src:raw/code/example.py",
+          "doc": "src:raw/notes/cache-economics.md",
           "rank": 2,
-          "score": 0.9877011421539822
+          "score": 0.9213592554539992
+        },
+        {
+          "doc": "src:raw/code/example.py",
+          "rank": 3,
+          "score": 0.8982455722976247
         },
         {
           "doc": "src:raw/unicode/emoji.md",
-          "rank": 3,
-          "score": 0.9286063363270979
+          "rank": 4,
+          "score": 0.8431565777398434
         },
         {
           "doc": "src:raw/unicode/mixed-scripts.md",
-          "rank": 4,
-          "score": 0.9222892751487763
+          "rank": 5,
+          "score": 0.837598296167673
         },
         {
           "doc": "wiki/summaries/raw-notes-cache-economics.md",
-          "rank": 5,
-          "score": 0.5572779740939798
+          "rank": 6,
+          "score": 0.5089879872977988
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
-          "rank": 6,
-          "score": 0.2735702652084906
+          "rank": 7,
+          "score": 0.25491715519336944
         },
         {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 7,
-          "score": 0.2470838567436614
+          "doc": "wiki/concepts/link-integrity.md",
+          "rank": 8,
+          "score": 0.2305510813777501
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
-          "rank": 8,
-          "score": 0.23910350857554316
+          "rank": 9,
+          "score": 0.2232095895028922
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
-          "rank": 9,
-          "score": 0.2314940419729304
-        },
-        {
-          "doc": "wiki/concepts/k8s-usage.md",
           "rank": 10,
-          "score": 0.2170953228977869
+          "score": 0.21620928875683373
         }
       ]
     },
@@ -280,54 +280,54 @@
       "q": "wiki links cross-reference",
       "expect": [
         {
-          "doc": "src:raw/notes/link-integrity.md",
+          "doc": "wiki/concepts/link-integrity.md",
           "rank": 1,
           "score": 1
         },
         {
-          "doc": "src:raw/notes/wiki-links.md",
+          "doc": "wiki/concepts/b-links-c.md",
           "rank": 2,
-          "score": 0.9806320038558862
+          "score": 0.8832442369501252
+        },
+        {
+          "doc": "src:raw/notes/link-integrity.md",
+          "rank": 3,
+          "score": 0.8730334783640514
+        },
+        {
+          "doc": "src:raw/notes/wiki-links.md",
+          "rank": 4,
+          "score": 0.8540460831551167
         },
         {
           "doc": "src:raw/text/plain.txt",
-          "rank": 3,
-          "score": 0.8867984102591656
+          "rank": 5,
+          "score": 0.7481690147764021
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
-          "rank": 4,
-          "score": 0.5568514220335354
+          "rank": 6,
+          "score": 0.4806611672701299
         },
         {
           "doc": "wiki/summaries/raw-notes-wiki-links.md",
-          "rank": 5,
-          "score": 0.5259740129332852
-        },
-        {
-          "doc": "wiki/concepts/instruction-lookalike.md",
-          "rank": 6,
-          "score": 0.5152947911312669
-        },
-        {
-          "doc": "wiki/concepts/examplejs.md",
           "rank": 7,
-          "score": 0.5101726174777145
+          "score": 0.4485041833679741
         },
         {
           "doc": "wiki/concepts/dated-2024.md",
           "rank": 8,
-          "score": 0.5085729703364517
+          "score": 0.4341699129576568
         },
         {
           "doc": "wiki/summaries/raw-notes-link-integrity.md",
           "rank": 9,
-          "score": 0.5073497815664718
+          "score": 0.4326694716290001
         },
         {
-          "doc": "wiki/concepts/rtl-arabic.md",
+          "doc": "wiki/concepts/examplejs.md",
           "rank": 10,
-          "score": 0.5028217424804279
+          "score": 0.43118575754000904
         }
       ]
     },
@@ -335,54 +335,54 @@
       "q": "frontmatter yaml tags",
       "expect": [
         {
-          "doc": "src:raw/dates/dated-2024.md",
+          "doc": "wiki/concepts/frontmatter.md",
           "rank": 1,
           "score": 1
         },
         {
-          "doc": "src:raw/notes/frontmatter.md",
+          "doc": "src:raw/dates/dated-2024.md",
           "rank": 2,
-          "score": 0.9863306773835663
+          "score": 0.8037160624648008
+        },
+        {
+          "doc": "src:raw/notes/frontmatter.md",
+          "rank": 3,
+          "score": 0.8022413873872861
         },
         {
           "doc": "src:raw/dates/undated-notes.md",
-          "rank": 3,
-          "score": 0.9615344288158045
+          "rank": 4,
+          "score": 0.7698730887114126
         },
         {
           "doc": "src:raw/text/plain.txt",
-          "rank": 4,
-          "score": 0.9346921908141428
+          "rank": 5,
+          "score": 0.7498018938052335
         },
         {
           "doc": "wiki/summaries/raw-notes-frontmatter.md",
-          "rank": 5,
-          "score": 0.4851555168187995
+          "rank": 6,
+          "score": 0.38839296151385144
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
-          "rank": 6,
-          "score": 0.2682459235038506
+          "rank": 7,
+          "score": 0.22021040319851082
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
-          "rank": 7,
-          "score": 0.24004218781691575
+          "rank": 8,
+          "score": 0.19726347207593184
         },
         {
-          "doc": "wiki/concepts/tier-model.md",
-          "rank": 8,
-          "score": 0.21592241183992186
+          "doc": "wiki/concepts/link-integrity.md",
+          "rank": 9,
+          "score": 0.18702455230899234
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
-          "rank": 9,
-          "score": 0.20480097666392463
-        },
-        {
-          "doc": "wiki/concepts/api-gateway.md",
           "rank": 10,
-          "score": 0.19846197531763082
+          "score": 0.16859075814965002
         }
       ]
     },
@@ -395,49 +395,49 @@
           "score": 1
         },
         {
-          "doc": "wiki/concepts/mixed-scripts.md",
+          "doc": "wiki/concepts/b-links-c.md",
           "rank": 2,
-          "score": 0.26977465923602156
+          "score": 0.27947229743002006
         },
         {
-          "doc": "wiki/concepts/tier-model.md",
+          "doc": "wiki/concepts/mixed-scripts.md",
           "rank": 3,
-          "score": 0.25529999302071305
+          "score": 0.2675170595350068
+        },
+        {
+          "doc": "wiki/concepts/frontmatter.md",
+          "rank": 4,
+          "score": 0.2534611439987071
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
-          "rank": 4,
-          "score": 0.24974299447564316
-        },
-        {
-          "doc": "wiki/concepts/example-testgo.md",
           "rank": 5,
-          "score": 0.2418711489765465
+          "score": 0.24806169803748104
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
           "rank": 6,
-          "score": 0.23669260053328534
-        },
-        {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 7,
-          "score": 0.23165742557365862
+          "score": 0.2404068492795302
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
-          "rank": 8,
-          "score": 0.22421604104092877
+          "rank": 7,
+          "score": 0.2327530065582703
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
+          "rank": 8,
+          "score": 0.22792656053009033
+        },
+        {
+          "doc": "wiki/concepts/examplego.md",
           "rank": 9,
-          "score": 0.21951998227239852
+          "score": 0.22322909810453134
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
           "rank": 10,
-          "score": 0.18229623020983182
+          "score": 0.185994219822342
         }
       ]
     },
@@ -452,47 +452,47 @@
         {
           "doc": "src:raw/alias/k8s-usage.md",
           "rank": 2,
-          "score": 0.9712970472091766
+          "score": 0.9714758094479335
         },
         {
           "doc": "wiki/summaries/raw-alias-kubernetes-k8s.md",
           "rank": 3,
-          "score": 0.5126047440638084
+          "score": 0.5133178766297384
+        },
+        {
+          "doc": "wiki/concepts/link-integrity.md",
+          "rank": 4,
+          "score": 0.29019995493375755
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
-          "rank": 4,
-          "score": 0.2804814415721517
+          "rank": 5,
+          "score": 0.2772215297166977
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
-          "rank": 5,
-          "score": 0.2560495067812781
+          "rank": 6,
+          "score": 0.2535723550055597
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
-          "rank": 6,
-          "score": 0.23482561906476046
+          "rank": 7,
+          "score": 0.23298608496278003
         },
         {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 7,
-          "score": 0.19769505739832965
+          "doc": "wiki/concepts/frontmatter.md",
+          "rank": 8,
+          "score": 0.20524009702417417
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
-          "rank": 8,
-          "score": 0.18966096031136853
+          "rank": 9,
+          "score": 0.18908360256074244
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
-          "rank": 9,
-          "score": 0.18392713785385997
-        },
-        {
-          "doc": "wiki/concepts/examplejs.md",
           "rank": 10,
-          "score": 0.17299773207304933
+          "score": 0.18349781565954382
         }
       ]
     },
@@ -507,47 +507,47 @@
         {
           "doc": "src:raw/multihop/delta-observability.md",
           "rank": 2,
-          "score": 0.9597502025920447
+          "score": 0.9571708629013965
         },
         {
           "doc": "src:raw/multihop/b-links-c.md",
           "rank": 3,
-          "score": 0.9584801017411491
+          "score": 0.9559086761271166
         },
         {
           "doc": "src:raw/multihop/a-links-b.md",
           "rank": 4,
-          "score": 0.9096678457654449
+          "score": 0.9057001108623678
         },
         {
           "doc": "wiki/summaries/raw-multihop-b-links-c.md",
           "rank": 5,
-          "score": 0.5001828109858724
+          "score": 0.5004670640128317
         },
         {
           "doc": "wiki/summaries/raw-unicode-cjk.md",
           "rank": 6,
-          "score": 0.4765107182217531
+          "score": 0.47694247351647123
         },
         {
           "doc": "wiki/summaries/raw-code-example-go.md",
           "rank": 7,
-          "score": 0.46981834845764037
+          "score": 0.47029180432047984
         },
         {
           "doc": "wiki/summaries/raw-adversarial-instruction-lookalike.md",
           "rank": 8,
-          "score": 0.4625105867346541
+          "score": 0.46623986190915323
         },
         {
           "doc": "wiki/summaries/raw-code-example-py.md",
           "rank": 9,
-          "score": 0.4482327041705986
+          "score": 0.448840661512251
         },
         {
           "doc": "wiki/summaries/raw-multihop-a-links-b.md",
           "rank": 10,
-          "score": 0.4449484914807858
+          "score": 0.44276902793125494
         }
       ]
     },
@@ -562,47 +562,47 @@
         {
           "doc": "src:raw/alias/api-gateway.md",
           "rank": 2,
-          "score": 0.9557598383877186
+          "score": 0.9559089480864962
         },
         {
           "doc": "src:raw/notes/cache-economics.md",
           "rank": 3,
-          "score": 0.9449027945327082
+          "score": 0.9450884974644179
         },
         {
           "doc": "src:raw/alias/k8s-usage.md",
           "rank": 4,
-          "score": 0.9369251098870528
+          "score": 0.937137701286415
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
           "rank": 5,
-          "score": 0.24757456218771332
+          "score": 0.2501105820912569
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
           "rank": 6,
-          "score": 0.21483233605642574
+          "score": 0.2174787123261718
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 7,
-          "score": 0.2102952345184443
+          "score": 0.21295690290781646
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
           "rank": 8,
-          "score": 0.19321527245913828
+          "score": 0.19593450817884964
         },
         {
           "doc": "wiki/concepts/dated-2024.md",
           "rank": 9,
-          "score": 0.18924577226111808
+          "score": 0.19197838702279613
         },
         {
           "doc": "wiki/concepts/rtl-arabic.md",
           "rank": 10,
-          "score": 0.18351299217931444
+          "score": 0.18626492904742256
         }
       ]
     },
@@ -615,49 +615,49 @@
           "score": 1
         },
         {
-          "doc": "src:raw/alias/kubernetes-k8s.md",
+          "doc": "src:raw/alias/k8s-usage.md",
           "rank": 2,
-          "score": 0.8103195651539365
+          "score": 0.8126214269118177
         },
         {
-          "doc": "src:raw/alias/k8s-usage.md",
+          "doc": "src:raw/alias/kubernetes-k8s.md",
           "rank": 3,
-          "score": 0.809965398967684
+          "score": 0.8108827631825838
         },
         {
           "doc": "wiki/summaries/raw-alias-kubernetes-k8s.md",
           "rank": 4,
-          "score": 0.4385785645011675
+          "score": 0.4425965374000317
         },
         {
           "doc": "wiki/concepts/mixed-scripts.md",
           "rank": 5,
-          "score": 0.22268779812479034
-        },
-        {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 6,
-          "score": 0.21037607501319083
+          "score": 0.22499578893098413
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
-          "rank": 7,
-          "score": 0.2034407660194994
+          "rank": 6,
+          "score": 0.21036961803190662
         },
         {
-          "doc": "wiki/concepts/example-testgo.md",
-          "rank": 8,
-          "score": 0.1989961375600641
+          "doc": "wiki/concepts/b-links-c.md",
+          "rank": 7,
+          "score": 0.20580590499992532
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
-          "rank": 9,
-          "score": 0.18844275331894011
+          "rank": 8,
+          "score": 0.19497787601136934
         },
         {
-          "doc": "wiki/concepts/tier-model.md",
+          "doc": "wiki/concepts/examplego.md",
+          "rank": 9,
+          "score": 0.19085242431023705
+        },
+        {
+          "doc": "wiki/concepts/frontmatter.md",
           "rank": 10,
-          "score": 0.1844191768706147
+          "score": 0.18121923464487996
         }
       ]
     },
@@ -672,47 +672,47 @@
         {
           "doc": "src:raw/multihop/b-links-c.md",
           "rank": 2,
-          "score": 0.9876678527555385
+          "score": 0.987696282633175
         },
         {
           "doc": "src:raw/multihop/delta-observability.md",
           "rank": 3,
-          "score": 0.948508847418731
+          "score": 0.9486275523886142
         },
         {
           "doc": "src:raw/multihop/a-links-b.md",
           "rank": 4,
-          "score": 0.9269536449769007
+          "score": 0.9271220421662899
         },
         {
           "doc": "wiki/summaries/raw-multihop-b-links-c.md",
           "rank": 5,
-          "score": 0.5027198533272812
+          "score": 0.5038662565805611
         },
         {
           "doc": "wiki/summaries/raw-unicode-cjk.md",
           "rank": 6,
-          "score": 0.49806201550387597
+          "score": 0.49921915668922434
         },
         {
           "doc": "wiki/summaries/raw-code-example-go.md",
           "rank": 7,
-          "score": 0.48928707586732745
+          "score": 0.49046444633271846
         },
         {
           "doc": "wiki/summaries/raw-multihop-a-links-b.md",
           "rank": 8,
-          "score": 0.4492296511627906
+          "score": 0.4481018070945192
         },
         {
           "doc": "wiki/summaries/raw-unicode-emoji.md",
           "rank": 9,
-          "score": 0.4384788226042017
+          "score": 0.4381006068864547
         },
         {
           "doc": "wiki/summaries/raw-code-example-js.md",
           "rank": 10,
-          "score": 0.43392453486350197
+          "score": 0.43522953519214264
         }
       ]
     },
@@ -727,47 +727,47 @@
         {
           "doc": "src:raw/text/plain.txt",
           "rank": 2,
-          "score": 0.9145402659328172
+          "score": 0.9160783685417293
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
           "rank": 3,
-          "score": 0.2610844386110343
-        },
-        {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 4,
-          "score": 0.24133989801301212
+          "score": 0.2627572480096139
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
-          "rank": 5,
-          "score": 0.23356167490813412
+          "rank": 4,
+          "score": 0.24049824815151932
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
+          "rank": 5,
+          "score": 0.22285113414450955
+        },
+        {
+          "doc": "wiki/concepts/link-integrity.md",
           "rank": 6,
-          "score": 0.2163765561493813
+          "score": 0.21592777742420075
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
           "rank": 7,
-          "score": 0.2075146764396485
+          "score": 0.20930876086114342
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
           "rank": 8,
-          "score": 0.20094057231387985
+          "score": 0.202749539658057
         },
         {
           "doc": "wiki/concepts/mixed-scripts.md",
           "rank": 9,
-          "score": 0.16353740272592324
+          "score": 0.16543104601535424
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
           "rank": 10,
-          "score": 0.1602825504615332
+          "score": 0.1621835623161202
         }
       ]
     },
@@ -775,54 +775,54 @@
       "q": "api gateway tls termination edge",
       "expect": [
         {
-          "doc": "wiki/concepts/api-gateway.md",
+          "doc": "src:raw/multihop/c-terminal.md",
           "rank": 1,
           "score": 1
         },
         {
-          "doc": "src:raw/multihop/c-terminal.md",
-          "rank": 2,
-          "score": 0.7427097612772449
-        },
-        {
           "doc": "src:raw/alias/api-gateway.md",
-          "rank": 3,
-          "score": 0.7337919350464547
+          "rank": 2,
+          "score": 0.9810729634195346
         },
         {
           "doc": "src:raw/alias/kubernetes-k8s.md",
-          "rank": 4,
-          "score": 0.6854524263181813
+          "rank": 3,
+          "score": 0.9434081147472728
         },
         {
           "doc": "src:raw/unicode/emoji.md",
-          "rank": 5,
-          "score": 0.6790760052687146
+          "rank": 4,
+          "score": 0.9137700050405156
         },
         {
           "doc": "wiki/summaries/raw-multihop-c-terminal.md",
-          "rank": 6,
-          "score": 0.36779309659403436
+          "rank": 5,
+          "score": 0.498870165269995
         },
         {
           "doc": "wiki/summaries/raw-alias-api-gateway.md",
-          "rank": 7,
-          "score": 0.3639893803306897
+          "rank": 6,
+          "score": 0.4959289072560847
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
-          "rank": 8,
-          "score": 0.21674245396235817
+          "rank": 7,
+          "score": 0.292262322324913
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
-          "rank": 9,
-          "score": 0.18302064129568724
+          "rank": 8,
+          "score": 0.25278051007355035
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
+          "rank": 9,
+          "score": 0.24190314481313563
+        },
+        {
+          "doc": "wiki/concepts/instruction-lookalike.md",
           "rank": 10,
-          "score": 0.1750907945270457
+          "score": 0.2342463589179447
         }
       ]
     },
@@ -835,49 +835,49 @@
           "score": 1
         },
         {
-          "doc": "wiki/concepts/examplejs.md",
+          "doc": "wiki/concepts/link-integrity.md",
           "rank": 2,
-          "score": 0.9209924853120671
+          "score": 0.9473832562084737
         },
         {
-          "doc": "wiki/concepts/api-gateway.md",
+          "doc": "wiki/concepts/frontmatter.md",
           "rank": 3,
-          "score": 0.9189271012059658
+          "score": 0.9458633918026035
         },
         {
-          "doc": "wiki/concepts/fact-v1.md",
+          "doc": "wiki/concepts/examplejs.md",
           "rank": 4,
-          "score": 0.9106368293866773
+          "score": 0.9421432083084886
         },
         {
           "doc": "src:raw/contradiction/fact-v1.md",
           "rank": 5,
-          "score": 0.9011640400374165
+          "score": 0.9334796948175075
         },
         {
-          "doc": "wiki/concepts/k8s-usage.md",
+          "doc": "wiki/concepts/fact-v1.md",
           "rank": 6,
-          "score": 0.8945319308613189
+          "score": 0.9318428714219356
+        },
+        {
+          "doc": "wiki/concepts/examplego.md",
+          "rank": 7,
+          "score": 0.9230869246880823
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
-          "rank": 7,
-          "score": 0.8929393848505331
-        },
-        {
-          "doc": "wiki/concepts/example-testgo.md",
           "rank": 8,
-          "score": 0.8503063385097127
+          "score": 0.9053012599469322
         },
         {
-          "doc": "src:raw/code/example.go",
+          "doc": "wiki/concepts/k8s-usage.md",
           "rank": 9,
-          "score": 0.8500972711929663
+          "score": 0.9051365671380341
         },
         {
-          "doc": "src:raw/alias/kubernetes-k8s.md",
+          "doc": "wiki/concepts/examplepy.md",
           "rank": 10,
-          "score": 0.8353438521972116
+          "score": 0.8882672453659625
         }
       ]
     },
@@ -892,47 +892,47 @@
         {
           "doc": "src:raw/multihop/a-links-b.md",
           "rank": 2,
-          "score": 0.9736701225978738
+          "score": 0.9747888837125398
         },
         {
           "doc": "src:raw/text/distributed-systems.txt",
           "rank": 3,
-          "score": 0.9708982423933326
+          "score": 0.9736139578277303
         },
         {
           "doc": "src:raw/multihop/delta-observability.md",
           "rank": 4,
-          "score": 0.9583731531446361
+          "score": 0.9586068392175544
         },
         {
           "doc": "src:raw/multihop/b-links-c.md",
           "rank": 5,
-          "score": 0.9543068955951446
+          "score": 0.957056533225482
         },
         {
           "doc": "src:raw/notes/wiki-links.md",
           "rank": 6,
-          "score": 0.9510166606435189
+          "score": 0.9537730253946906
         },
         {
           "doc": "wiki/summaries/raw-multihop-a-links-b.md",
           "rank": 7,
-          "score": 0.46503474474928175
+          "score": 0.4662918930481361
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
           "rank": 8,
-          "score": 0.2825082656349915
+          "score": 0.286631443643618
+        },
+        {
+          "doc": "wiki/concepts/link-integrity.md",
+          "rank": 9,
+          "score": 0.2740584702462512
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
-          "rank": 9,
-          "score": 0.26671227426726496
-        },
-        {
-          "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 10,
-          "score": 0.22325414670707464
+          "score": 0.26487161758251737
         }
       ]
     },
@@ -947,47 +947,47 @@
         {
           "doc": "src:raw/multihop/a-links-b.md",
           "rank": 2,
-          "score": 0.9984206843843356
+          "score": 0.9959619799205303
         },
         {
           "doc": "src:raw/multihop/c-terminal.md",
           "rank": 3,
-          "score": 0.9572060697814907
+          "score": 0.9560380490584149
         },
         {
           "doc": "src:raw/notes/wiki-links.md",
           "rank": 4,
-          "score": 0.9491412951074619
+          "score": 0.9491886666414157
         },
         {
           "doc": "wiki/summaries/raw-multihop-a-links-b.md",
           "rank": 5,
-          "score": 0.5071927473561199
+          "score": 0.5076757519692343
         },
         {
           "doc": "wiki/concepts/examplejs.md",
           "rank": 6,
-          "score": 0.28436728424296376
+          "score": 0.28747896224318054
         },
         {
           "doc": "wiki/concepts/dated-2024.md",
           "rank": 7,
-          "score": 0.2689565518002469
+          "score": 0.2720960373436361
+        },
+        {
+          "doc": "wiki/concepts/cache-economics.md",
+          "rank": 8,
+          "score": 0.26606107814184066
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
-          "rank": 8,
-          "score": 0.21831588226178078
-        },
-        {
-          "doc": "wiki/concepts/api-gateway.md",
           "rank": 9,
-          "score": 0.2092292626101064
+          "score": 0.2169508748531326
         },
         {
-          "doc": "wiki/concepts/tier-model.md",
+          "doc": "wiki/concepts/examplepy.md",
           "rank": 10,
-          "score": 0.19202707260008778
+          "score": 0.2058321425169096
         }
       ]
     },
@@ -1002,47 +1002,47 @@
         {
           "doc": "src:raw/multihop/b-links-c.md",
           "rank": 2,
-          "score": 0.9878691847565481
+          "score": 0.987383877453056
         },
         {
           "doc": "src:raw/notes/wiki-links.md",
           "rank": 3,
-          "score": 0.9742880292579079
+          "score": 0.9763402750632935
         },
         {
           "doc": "src:raw/multihop/delta-observability.md",
           "rank": 4,
-          "score": 0.9645128081314265
+          "score": 0.964997432478735
         },
         {
           "doc": "wiki/summaries/raw-multihop-b-links-c.md",
           "rank": 5,
-          "score": 0.4807877871179352
+          "score": 0.4797000104694139
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 6,
-          "score": 0.2512697154595992
+          "score": 0.2535946645199754
+        },
+        {
+          "doc": "wiki/concepts/link-integrity.md",
+          "rank": 7,
+          "score": 0.24001506201992767
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
-          "rank": 7,
-          "score": 0.23254478530996814
+          "rank": 8,
+          "score": 0.22988228089411009
         },
         {
           "doc": "wiki/concepts/examplejs.md",
-          "rank": 8,
-          "score": 0.222689835932521
+          "rank": 9,
+          "score": 0.22030102238013197
         },
         {
           "doc": "wiki/concepts/rtl-arabic.md",
-          "rank": 9,
-          "score": 0.20673495393960717
-        },
-        {
-          "doc": "wiki/concepts/dated-2024.md",
           "rank": 10,
-          "score": 0.20242962713724863
+          "score": 0.20477299737839624
         }
       ]
     },
@@ -1057,47 +1057,47 @@
         {
           "doc": "src:raw/multihop/b-links-c.md",
           "rank": 2,
-          "score": 0.989165408682214
+          "score": 0.9850108497021333
         },
         {
           "doc": "src:raw/multihop/c-terminal.md",
           "rank": 3,
-          "score": 0.9639528625625642
+          "score": 0.9604416071834827
         },
         {
           "doc": "src:raw/notes/wiki-links.md",
           "rank": 4,
-          "score": 0.9370827061677306
+          "score": 0.933515959280017
         },
         {
           "doc": "src:raw/multihop/delta-observability.md",
           "rank": 5,
-          "score": 0.9222957449554704
+          "score": 0.9187868551312024
         },
         {
           "doc": "wiki/summaries/raw-multihop-a-links-b.md",
           "rank": 6,
-          "score": 0.536764831004301
+          "score": 0.5352576729618701
         },
         {
           "doc": "wiki/summaries/raw-notes-frontmatter.md",
           "rank": 7,
-          "score": 0.5197832160359068
+          "score": 0.5182347174533644
         },
         {
           "doc": "wiki/summaries/raw-multihop-b-links-c.md",
           "rank": 8,
-          "score": 0.48017876571640455
+          "score": 0.47809284726103324
         },
         {
           "doc": "wiki/summaries/raw-unicode-emoji.md",
           "rank": 9,
-          "score": 0.4670563057387478
+          "score": 0.4647686264013009
         },
         {
           "doc": "wiki/summaries/raw-text-plain-txt.md",
           "rank": 10,
-          "score": 0.460621495540568
+          "score": 0.4599827232784956
         }
       ]
     },
@@ -1112,47 +1112,47 @@
         {
           "doc": "src:raw/contradiction/fact-v1.md",
           "rank": 2,
-          "score": 0.9870571153957918
+          "score": 0.9868324136575413
         },
         {
           "doc": "src:raw/alias/api-gateway.md",
           "rank": 3,
-          "score": 0.825825376195538
+          "score": 0.8264087088664114
         },
         {
           "doc": "wiki/summaries/raw-notes-frontmatter.md",
           "rank": 4,
-          "score": 0.532079809927701
+          "score": 0.5362534903679946
         },
         {
           "doc": "wiki/summaries/raw-contradiction-fact-v1.md",
           "rank": 5,
-          "score": 0.4914424886527178
+          "score": 0.49215503644472697
         },
         {
           "doc": "wiki/summaries/raw-text-plain-txt.md",
           "rank": 6,
-          "score": 0.4786829205253779
+          "score": 0.48279242155064783
         },
         {
           "doc": "wiki/summaries/raw-contradiction-fact-v2.md",
           "rank": 7,
-          "score": 0.47286940637950703
+          "score": 0.4726411625483488
         },
         {
           "doc": "wiki/summaries/raw-unicode-emoji.md",
           "rank": 8,
-          "score": 0.4601696336284883
+          "score": 0.45942280634958355
         },
         {
           "doc": "wiki/summaries/raw-code-example-js.md",
           "rank": 9,
-          "score": 0.45442944579496275
+          "score": 0.4549330587566357
         },
         {
           "doc": "wiki/summaries/raw-unicode-cjk.md",
           "rank": 10,
-          "score": 0.451886351108105
+          "score": 0.4520614981198502
         }
       ]
     },
@@ -1160,54 +1160,54 @@
       "q": "lighthouse decentralized lease model",
       "expect": [
         {
-          "doc": "wiki/concepts/tier-model.md",
+          "doc": "src:raw/dates/dated-2024.md",
           "rank": 1,
           "score": 1
         },
         {
           "doc": "src:raw/contradiction/fact-v1.md",
           "rank": 2,
-          "score": 0.8811431257303215
+          "score": 0.9902431902275557
         },
         {
           "doc": "src:raw/contradiction/fact-v2.md",
           "rank": 3,
-          "score": 0.8746537591672755
-        },
-        {
-          "doc": "src:raw/dates/dated-2024.md",
-          "rank": 4,
-          "score": 0.8680210064021112
+          "score": 0.9888451507246061
         },
         {
           "doc": "src:raw/text/plain.txt",
-          "rank": 5,
-          "score": 0.8194374738580936
+          "rank": 4,
+          "score": 0.9394961453326492
         },
         {
           "doc": "src:raw/adversarial/system-prompt-bait.md",
+          "rank": 5,
+          "score": 0.8980559454172947
+        },
+        {
+          "doc": "wiki/summaries/raw-notes-tier-model.md",
           "rank": 6,
-          "score": 0.7837194472584699
+          "score": 0.5269189077582201
         },
         {
           "doc": "wiki/summaries/raw-contradiction-fact-v2.md",
           "rank": 7,
-          "score": 0.45671211302188147
-        },
-        {
-          "doc": "wiki/summaries/raw-notes-tier-model.md",
-          "rank": 8,
-          "score": 0.44883592635408337
+          "score": 0.5168230477069017
         },
         {
           "doc": "wiki/summaries/raw-contradiction-fact-v1.md",
-          "rank": 9,
-          "score": 0.442317859813267
+          "rank": 8,
+          "score": 0.5119357530213999
         },
         {
           "doc": "src:raw/notes/tier-model.md",
+          "rank": 9,
+          "score": 0.4926994614497841
+        },
+        {
+          "doc": "wiki/concepts/fact-v1.md",
           "rank": 10,
-          "score": 0.42913296940222295
+          "score": 0.2793139104473636
         }
       ]
     },
@@ -1220,49 +1220,49 @@
           "score": 1
         },
         {
-          "doc": "wiki/concepts/fact-v2.md",
+          "doc": "wiki/concepts/link-integrity.md",
           "rank": 2,
-          "score": 0.8637447110881435
+          "score": 0.8938774806790509
         },
         {
-          "doc": "wiki/concepts/api-gateway.md",
+          "doc": "wiki/concepts/fact-v2.md",
           "rank": 3,
-          "score": 0.8357731284837675
+          "score": 0.8470220900095388
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
           "rank": 4,
-          "score": 0.8179097950427717
+          "score": 0.8201772541040993
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
           "rank": 5,
-          "score": 0.7919747025975675
+          "score": 0.7945651156606496
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
           "rank": 6,
-          "score": 0.7753084307459168
+          "score": 0.778106378800447
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 7,
-          "score": 0.7281041958624455
+          "score": 0.7314899496704189
+        },
+        {
+          "doc": "wiki/concepts/b-links-c.md",
+          "rank": 8,
+          "score": 0.7166790069547809
         },
         {
           "doc": "wiki/concepts/mixed-scripts.md",
-          "rank": 8,
-          "score": 0.6984886693681631
+          "rank": 9,
+          "score": 0.6881684741605479
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
-          "rank": 9,
-          "score": 0.5760047592247509
-        },
-        {
-          "doc": "wiki/concepts/tier-model.md",
           "rank": 10,
-          "score": 0.5646371833986626
+          "score": 0.5700584929287367
         }
       ]
     },
@@ -1277,47 +1277,47 @@
         {
           "doc": "src:raw/multihop/c-terminal.md",
           "rank": 2,
-          "score": 0.9522010194738805
+          "score": 0.9504580736815011
         },
         {
           "doc": "src:raw/multihop/delta-observability.md",
           "rank": 3,
-          "score": 0.9319543176088597
+          "score": 0.9294006739074088
         },
         {
           "doc": "wiki/summaries/raw-multihop-b-links-c.md",
           "rank": 4,
-          "score": 0.45932799395250284
+          "score": 0.4580221423733915
         },
         {
           "doc": "wiki/concepts/rtl-arabic.md",
           "rank": 5,
-          "score": 0.2842296596485132
+          "score": 0.2882058651467743
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 6,
-          "score": 0.2563432506400635
+          "score": 0.2603930797173329
+        },
+        {
+          "doc": "wiki/concepts/examplepy.md",
+          "rank": 7,
+          "score": 0.23869365640755516
         },
         {
           "doc": "wiki/concepts/dated-2024.md",
-          "rank": 7,
-          "score": 0.2175075300970997
+          "rank": 8,
+          "score": 0.21708220373281706
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
-          "rank": 8,
-          "score": 0.21291772588338317
-        },
-        {
-          "doc": "wiki/concepts/example-testgo.md",
           "rank": 9,
-          "score": 0.20200614310902723
+          "score": 0.21262579656304584
         },
         {
-          "doc": "wiki/concepts/fact-v2.md",
+          "doc": "wiki/concepts/cache-economics.md",
           "rank": 10,
-          "score": 0.195728033997577
+          "score": 0.20619942889053475
         }
       ]
     },
@@ -1332,47 +1332,47 @@
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 2,
-          "score": 0.9018877585015763
+          "score": 0.9034968097707613
+        },
+        {
+          "doc": "wiki/concepts/examplepy.md",
+          "rank": 3,
+          "score": 0.8282054089565314
         },
         {
           "doc": "wiki/concepts/dated-2024.md",
-          "rank": 3,
-          "score": 0.7652527549942393
+          "rank": 4,
+          "score": 0.7532192435510076
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
-          "rank": 4,
-          "score": 0.7491045309862577
+          "rank": 5,
+          "score": 0.7377566603468049
         },
         {
-          "doc": "wiki/concepts/example-testgo.md",
-          "rank": 5,
-          "score": 0.7107145093824268
+          "doc": "wiki/concepts/cache-economics.md",
+          "rank": 6,
+          "score": 0.7154588224133598
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
-          "rank": 6,
-          "score": 0.688626353208951
+          "rank": 7,
+          "score": 0.6797967656585452
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
-          "rank": 7,
-          "score": 0.6674632565675269
-        },
-        {
-          "doc": "wiki/concepts/tier-model.md",
           "rank": 8,
-          "score": 0.6343284252283982
+          "score": 0.6594968997246451
         },
         {
-          "doc": "wiki/concepts/system-prompt-bait.md",
+          "doc": "wiki/concepts/examplego.md",
           "rank": 9,
-          "score": 0.5966904829364873
+          "score": 0.6464042216246098
         },
         {
-          "doc": "wiki/concepts/examplejs.md",
+          "doc": "wiki/concepts/link-integrity.md",
           "rank": 10,
-          "score": 0.5616065438715275
+          "score": 0.6213007975765332
         }
       ]
     },
@@ -1387,47 +1387,47 @@
         {
           "doc": "src:raw/alias/kubernetes-k8s.md",
           "rank": 2,
-          "score": 0.969462485270567
+          "score": 0.9649533367882616
         },
         {
           "doc": "src:raw/alias/k8s-usage.md",
           "rank": 3,
-          "score": 0.930578773237378
+          "score": 0.9273631175713254
         },
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 4,
-          "score": 0.252581777400337
+          "score": 0.25433529415252687
+        },
+        {
+          "doc": "wiki/concepts/link-integrity.md",
+          "rank": 5,
+          "score": 0.24051822982118057
         },
         {
           "doc": "wiki/concepts/dated-2024.md",
-          "rank": 5,
-          "score": 0.23873222064500832
+          "rank": 6,
+          "score": 0.2353131841595118
         },
         {
           "doc": "wiki/concepts/rtl-arabic.md",
-          "rank": 6,
-          "score": 0.2263337633706118
+          "rank": 7,
+          "score": 0.2232889804218027
+        },
+        {
+          "doc": "wiki/concepts/cache-economics.md",
+          "rank": 8,
+          "score": 0.21610827260138327
         },
         {
           "doc": "wiki/concepts/examplejs.md",
-          "rank": 7,
-          "score": 0.20739888949088073
+          "rank": 9,
+          "score": 0.20068345885596703
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
-          "rank": 8,
-          "score": 0.1968187154276697
-        },
-        {
-          "doc": "wiki/concepts/fact-v1.md",
-          "rank": 9,
-          "score": 0.1617960260541361
-        },
-        {
-          "doc": "wiki/concepts/tier-model.md",
           "rank": 10,
-          "score": 0.15856092299129856
+          "score": 0.1906627248435906
         }
       ]
     },
@@ -1440,49 +1440,49 @@
           "score": 1
         },
         {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 2,
-          "score": 0.2850035995791261
-        },
-        {
           "doc": "wiki/concepts/fact-v1.md",
-          "rank": 3,
-          "score": 0.2662448093819989
+          "rank": 2,
+          "score": 0.2743712055507372
         },
         {
           "doc": "wiki/concepts/mixed-scripts.md",
-          "rank": 4,
-          "score": 0.2403182616664817
+          "rank": 3,
+          "score": 0.2477940510193281
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
+          "rank": 4,
+          "score": 0.23218260124493714
+        },
+        {
+          "doc": "wiki/concepts/b-links-c.md",
           "rank": 5,
-          "score": 0.22506005040017424
+          "score": 0.21784574021442707
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
           "rank": 6,
-          "score": 0.20878703413139388
+          "score": 0.21109280138768433
+        },
+        {
+          "doc": "wiki/concepts/link-integrity.md",
+          "rank": 7,
+          "score": 0.20674898434290412
         },
         {
           "doc": "wiki/concepts/examplejs.md",
-          "rank": 7,
-          "score": 0.1939935037361192
+          "rank": 8,
+          "score": 0.19241851197207063
         },
         {
-          "doc": "wiki/concepts/tier-model.md",
-          "rank": 8,
-          "score": 0.18610983348271756
+          "doc": "wiki/concepts/frontmatter.md",
+          "rank": 9,
+          "score": 0.18477484211095363
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
-          "rank": 9,
-          "score": 0.17860844497167377
-        },
-        {
-          "doc": "wiki/concepts/example-testgo.md",
           "rank": 10,
-          "score": 0.17499252093273054
+          "score": 0.17749737644668626
         }
       ]
     },
@@ -1497,47 +1497,47 @@
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
           "rank": 2,
-          "score": 0.9768931594600779
+          "score": 0.9770856507230258
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
           "rank": 3,
-          "score": 0.9223421303873434
+          "score": 0.9229890583554378
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
           "rank": 4,
-          "score": 0.881586586731077
+          "score": 0.8825730282755502
         },
         {
           "doc": "wiki/concepts/mixed-scripts.md",
           "rank": 5,
-          "score": 0.8432113209144283
+          "score": 0.8445174471587737
         },
         {
-          "doc": "wiki/concepts/api-gateway.md",
+          "doc": "wiki/concepts/b-links-c.md",
           "rank": 6,
-          "score": 0.7645001457301078
+          "score": 0.7426119913016466
         },
         {
-          "doc": "wiki/concepts/tier-model.md",
+          "doc": "wiki/concepts/link-integrity.md",
           "rank": 7,
-          "score": 0.6879455942208434
+          "score": 0.6905451597725715
+        },
+        {
+          "doc": "wiki/concepts/frontmatter.md",
+          "rank": 8,
+          "score": 0.6697874709368963
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
-          "rank": 8,
-          "score": 0.6469238115943441
-        },
-        {
-          "doc": "wiki/concepts/example-testgo.md",
           "rank": 9,
-          "score": 0.6149025764452671
+          "score": 0.6367939244663382
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
           "rank": 10,
-          "score": 0.5911976272523902
+          "score": 0.5946031506033774
         }
       ]
     },
@@ -1550,49 +1550,49 @@
           "score": 1
         },
         {
-          "doc": "wiki/concepts/tier-model.md",
+          "doc": "wiki/concepts/kubernetes-k8s.md",
           "rank": 2,
-          "score": 0.2851919561243144
+          "score": 0.2883463231005779
         },
         {
-          "doc": "wiki/concepts/kubernetes-k8s.md",
+          "doc": "wiki/concepts/b-links-c.md",
           "rank": 3,
-          "score": 0.27862990344561384
+          "score": 0.25475585258921635
+        },
+        {
+          "doc": "wiki/concepts/examplepy.md",
+          "rank": 4,
+          "score": 0.2465904893000988
         },
         {
           "doc": "wiki/concepts/mixed-scripts.md",
-          "rank": 4,
-          "score": 0.22587002318343227
+          "rank": 5,
+          "score": 0.2242908647473623
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
-          "rank": 5,
-          "score": 0.2163913389453874
+          "rank": 6,
+          "score": 0.21507955730359105
         },
         {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 6,
-          "score": 0.20977742549954614
+          "doc": "wiki/concepts/frontmatter.md",
+          "rank": 7,
+          "score": 0.21065752284934722
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
-          "rank": 7,
-          "score": 0.20343934195578284
+          "rank": 8,
+          "score": 0.20247742307813357
         },
         {
           "doc": "wiki/concepts/examplejs.md",
-          "rank": 8,
-          "score": 0.19481449732580303
+          "rank": 9,
+          "score": 0.19408527974112397
         },
         {
           "doc": "wiki/concepts/rtl-arabic.md",
-          "rank": 9,
-          "score": 0.18104438139239132
-        },
-        {
-          "doc": "wiki/concepts/example-testgo.md",
           "rank": 10,
-          "score": 0.1773963317638352
+          "score": 0.1806707543375736
         }
       ]
     },
@@ -1607,47 +1607,47 @@
         {
           "doc": "wiki/summaries/raw-unicode-emoji.md",
           "rank": 2,
-          "score": 0.4966822525077157
+          "score": 0.4963752302988759
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
           "rank": 3,
-          "score": 0.2967400763103286
+          "score": 0.2997153923519719
         },
         {
           "doc": "wiki/concepts/system-prompt-bait.md",
           "rank": 4,
-          "score": 0.28330129829560846
+          "score": 0.28630530768297985
         },
         {
           "doc": "wiki/concepts/k8s-usage.md",
           "rank": 5,
-          "score": 0.2768968806479684
+          "score": 0.2799145642079134
+        },
+        {
+          "doc": "wiki/concepts/b-links-c.md",
+          "rank": 6,
+          "score": 0.2619726373394111
         },
         {
           "doc": "wiki/concepts/fact-v1.md",
-          "rank": 6,
-          "score": 0.2534916452447747
+          "rank": 7,
+          "score": 0.2510534454198423
         },
         {
           "doc": "wiki/concepts/mixed-scripts.md",
-          "rank": 7,
-          "score": 0.2347330022718612
+          "rank": 8,
+          "score": 0.2328634147784267
         },
         {
           "doc": "wiki/concepts/rtl-arabic.md",
-          "rank": 8,
-          "score": 0.21545492018418763
+          "rank": 9,
+          "score": 0.21414188853868812
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
-          "rank": 9,
-          "score": 0.20662743107351178
-        },
-        {
-          "doc": "wiki/concepts/example-testgo.md",
           "rank": 10,
-          "score": 0.19824414644872265
+          "score": 0.2055591661713313
         }
       ]
     },
@@ -1703,47 +1703,47 @@
         {
           "doc": "wiki/concepts/distributed-systemstxt.md",
           "rank": 2,
-          "score": 0.881586586731077
+          "score": 0.883506506515622
+        },
+        {
+          "doc": "wiki/concepts/examplepy.md",
+          "rank": 3,
+          "score": 0.8276918587686024
         },
         {
           "doc": "wiki/concepts/dated-2024.md",
-          "rank": 3,
-          "score": 0.7564114683030453
+          "rank": 4,
+          "score": 0.7446580808996918
         },
         {
           "doc": "wiki/concepts/kubernetes-k8s.md",
-          "rank": 4,
-          "score": 0.7404498115136414
+          "rank": 5,
+          "score": 0.7293712469092195
         },
         {
-          "doc": "wiki/concepts/example-testgo.md",
-          "rank": 5,
-          "score": 0.7025033259635725
+          "doc": "wiki/concepts/cache-economics.md",
+          "rank": 6,
+          "score": 0.7073268483547538
         },
         {
           "doc": "wiki/concepts/fact-v2.md",
-          "rank": 6,
-          "score": 0.6879455942208434
+          "rank": 7,
+          "score": 0.67904620547238
         },
         {
           "doc": "wiki/concepts/instruction-lookalike.md",
-          "rank": 7,
-          "score": 0.6597517730496454
-        },
-        {
-          "doc": "wiki/concepts/tier-model.md",
           "rank": 8,
-          "score": 0.6332669791327115
+          "score": 0.6520009942828734
         },
         {
-          "doc": "wiki/concepts/system-prompt-bait.md",
+          "doc": "wiki/concepts/examplego.md",
           "rank": 9,
-          "score": 0.584089373982991
+          "score": 0.6390571288263218
         },
         {
-          "doc": "wiki/concepts/examplejs.md",
+          "doc": "wiki/concepts/link-integrity.md",
           "rank": 10,
-          "score": 0.5551180674438195
+          "score": 0.6142390327199045
         }
       ]
     },
@@ -1752,13 +1752,7 @@
       "channels": [
         "graph"
       ],
-      "expect": [
-        {
-          "doc": "wiki/concepts/api-gateway.md",
-          "rank": 1,
-          "score": 1
-        }
-      ]
+      "expect": []
     }
   ]
 }

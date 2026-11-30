@@ -741,9 +741,10 @@ func ResolveEntitiesPass(
 	}
 	stats := resolveStats{blocks: len(blocks)}
 	proposed := map[string]bool{} // per-run: one proposal per alias
+	guard := modelErrorGuardFromContext(ctx)
 
 	for _, b := range blocks {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || guard.Tripped() {
 			log.Warn("resolve: cancelled mid-arbitration",
 				"blocks_done", stats.calls, "blocks", len(blocks))
 			break
@@ -753,8 +754,12 @@ func ResolveEntitiesPass(
 		if err != nil {
 			stats.failed++
 			log.Warn("resolve: arbitration failed", "seed", b.seed.ID, "error", err)
+			if ctx.Err() == nil && guard.RecordError(err) {
+				break
+			}
 			continue
 		}
+		guard.RecordSuccess()
 		applyClusters(ont, clusters, rcfg, touchedSet, proposed, graph, rej, &stats, sink)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -157,5 +158,31 @@ func TestCompileProgressSSE_NoWorker(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want 503 when no worker progress hub", rec.Code)
+	}
+}
+
+func TestCompileStatusEndpoint_WorkerStoppedError(t *testing.T) {
+	srv := setupTestProject(t)
+	progress := compiler.NewProgress()
+	progress.SetWorkerError(errors.New("compiler: stopped after consecutive model errors (3 consecutive errors): 502"))
+	srv.progress = progress
+
+	req := httptest.NewRequest("GET", "/api/compile/status", nil)
+	req.Host = "127.0.0.1:3333"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var body struct {
+		WorkerStopped bool   `json:"worker_stopped"`
+		WorkerError   string `json:"worker_error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !body.WorkerStopped || !strings.Contains(body.WorkerError, "consecutive model errors") {
+		t.Fatalf("unexpected worker error payload: %+v", body)
 	}
 }

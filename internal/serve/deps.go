@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -23,10 +24,12 @@ import (
 type Deps struct {
 	coord     *compiler.CompileCoordinator
 	progress  *compiler.Progress
-	worker    *compiler.Worker
-	workerApp *app.App // the worker's own backend handle; nil when disabled
-	workerWG  sync.WaitGroup
-	closeOnce sync.Once
+	worker      *compiler.Worker
+	workerApp   *app.App // the worker's own backend handle; nil when disabled
+	workerWG    sync.WaitGroup
+	workerErrMu sync.Mutex
+	workerErr   error
+	closeOnce   sync.Once
 
 	mirrorShipper *MirrorShipper // nil unless mirror.enabled
 	dir           string         // workspace dir (SPEC-07 sink binding)
@@ -58,15 +61,34 @@ func (d *Deps) WorkerEnabled() bool { return d.worker != nil }
 // Coordinator returns the shared compile coordinator.
 func (d *Deps) Coordinator() *compiler.CompileCoordinator { return d.coord }
 
+// WorkerError returns the non-cancellation error that terminated the worker,
+// if any.
+func (d *Deps) WorkerError() error {
+	d.workerErrMu.Lock()
+	defer d.workerErrMu.Unlock()
+	return d.workerErr
+}
+
 // StartWorker launches the worker goroutine; Close waits for it.
 func (d *Deps) StartWorker(ctx context.Context) {
 	if d.worker == nil {
 		return
 	}
+	d.workerErrMu.Lock()
+	d.workerErr = nil
+	d.workerErrMu.Unlock()
+	d.progress.ClearWorkerError()
+
 	d.workerWG.Add(1)
 	go func() {
 		defer d.workerWG.Done()
-		d.worker.Run(ctx)
+		if err := d.worker.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			slog.Error("compile worker stopped with error", "error", err)
+			d.workerErrMu.Lock()
+			d.workerErr = err
+			d.workerErrMu.Unlock()
+			d.progress.SetWorkerError(err)
+		}
 	}()
 }
 

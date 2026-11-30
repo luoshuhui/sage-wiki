@@ -545,3 +545,75 @@ func TestSummarize_CustomChunkMinTokensAndProgress(t *testing.T) {
 		t.Fatalf("expected group progress item_start, got %v", seenGroups)
 	}
 }
+
+func TestSummarizeChunksWithCache_ResumesFromFailedGroupAndResetsGuard(t *testing.T) {
+	restore := llm.SetBackoffDelayForTest(func(int) time.Duration { return time.Millisecond })
+	defer restore()
+
+	var calls int
+	failGroup2 := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 2 && failGroup2 {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":{"message":"synthetic group 2 failure"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":"Summary content for call %d with enough detail to pass validation cleanly and thoroughly."}}],"model":"gpt-4o-mini","usage":{"total_tokens":20}}`, calls)
+	}))
+	defer srv.Close()
+
+	client, err := llm.NewClient("openai-compatible", "sk-test", srv.URL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	chunks := []extract.Chunk{
+		{Index: 0, Heading: "Part 1", Text: strings.Repeat("alpha ", 60)},
+		{Index: 1, Heading: "Part 2", Text: strings.Repeat("beta ", 60)},
+		{Index: 2, Heading: "Part 3", Text: strings.Repeat("gamma ", 60)},
+	}
+	info := SourceInfo{Path: "raw/long.epub", Hash: "hash-1"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	guard := NewModelErrorGuard(2, cancel)
+	// Seed 1 prior error: group 1 success must reset consecutive errors back to 0,
+	// so group 2 failing does NOT trip limit=2.
+	guard.RecordError(fmt.Errorf("prior transient error"))
+	gCtx := WithModelErrorGuard(ctx, guard)
+
+	// Run 1: group 1 succeeds & caches; group 2 fails.
+	_, err = summarizeChunksWithCache(gCtx, dir, "ctx-1", chunks, info, "summarize_article", "epub", client, "gpt-4o-mini", 4000, 1000, 400, "", nil, nil, nil)
+	if err == nil {
+		t.Fatal("expected run 1 to fail on group 2")
+	}
+	if calls != 2 {
+		t.Fatalf("run 1 calls = %d, want 2", calls)
+	}
+	// Simulate outer Summarize recording the document failure after group 1 had reset guard.
+	if guard.RecordError(err) {
+		t.Fatal("guard should not trip after group 1 success reset consecutive count")
+	}
+	if _, statErr := os.Stat(stageSummariesPath(dir, info.Path)); statErr != nil {
+		t.Fatalf("expected stage summary cache on disk: %v", statErr)
+	}
+
+	// Run 2: group 1 is reused from cache (0 LLM call), groups 2 & 3 run -> total calls = 4.
+	failGroup2 = false
+	sums, err := summarizeChunksWithCache(gCtx, dir, "ctx-1", chunks, info, "summarize_article", "epub", client, "gpt-4o-mini", 4000, 1000, 400, "", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("run 2 failed: %v", err)
+	}
+	if len(sums) != 3 {
+		t.Fatalf("len(sums) = %d, want 3", len(sums))
+	}
+	if calls != 4 {
+		t.Fatalf("total calls after resume = %d, want 4 (group 1 reused from cache)", calls)
+	}
+	if !strings.Contains(sums[0], "call 1") {
+		t.Fatalf("group 1 summary should come from run 1 cache, got %q", sums[0])
+	}
+}

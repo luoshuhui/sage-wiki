@@ -86,6 +86,15 @@ export function Sidebar({ onNavigate, onHome, currentPath, theme, onToggleTheme,
               } else if (eventType === 'done') {
                 setCompileStatus(prev => prev ? { ...prev, phase: '', current_item: '' } : prev);
                 loadStatus();
+              } else if (eventType === 'worker_stopped') {
+                setCompileStatus(prev => prev ? {
+                  ...prev,
+                  phase: '',
+                  current_item: '',
+                  worker_stopped: true,
+                  worker_error: ev.Detail || 'compile worker stopped',
+                } : prev);
+                loadStatus();
               }
             } catch {
               // ignore malformed SSE payload
@@ -121,7 +130,7 @@ export function Sidebar({ onNavigate, onHome, currentPath, theme, onToggleTheme,
   };
 
   return (
-    <aside class="w-64 h-full border-r border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 flex flex-col overflow-hidden">
+    <aside class="w-full h-full border-r border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 flex flex-col overflow-hidden">
       {/* Header */}
       <div class="p-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between">
         <h1 class="text-lg font-semibold text-gray-900 dark:text-white">
@@ -188,6 +197,7 @@ export function Sidebar({ onNavigate, onHome, currentPath, theme, onToggleTheme,
               {expanded[section] && files.map((f: any) => (
                 <button
                   key={f.path}
+                  title={f.name}
                   onClick={() => onNavigate(f.path)}
                   class={`w-full text-left px-2 py-1 text-sm rounded truncate ${
                     currentPath === f.path
@@ -207,7 +217,7 @@ export function Sidebar({ onNavigate, onHome, currentPath, theme, onToggleTheme,
       {(() => {
         if (!compileStatus) return null;
         const queueTotal = compileStatus.pending + compileStatus.leased + compileStatus.done + compileStatus.failed;
-        if (queueTotal === 0 && !compileStatus.phase) return null;
+        if (queueTotal === 0 && !compileStatus.phase && !compileStatus.worker_stopped) return null;
         const pct = queueTotal > 0 ? Math.round((compileStatus.done * 100) / queueTotal) : 0;
         const parts: string[] = [];
         if (compileStatus.leased > 0) parts.push(`进行中 ${compileStatus.leased}`);
@@ -220,20 +230,33 @@ export function Sidebar({ onNavigate, onHome, currentPath, theme, onToggleTheme,
               <span class="font-mono">{compileStatus.done} / {queueTotal} ({pct}%)</span>
             </div>
             <div class="w-full h-1.5 bg-gray-200 dark:bg-gray-700 rounded overflow-hidden mb-1.5">
-              <div class="h-full bg-blue-500 transition-all duration-300" style={{ width: `${pct}%` }} />
+              <div class={`h-full transition-all duration-300 ${compileStatus.worker_stopped ? 'bg-red-500' : 'bg-blue-500'}`} style={{ width: `${pct}%` }} />
             </div>
             {parts.length > 0 && (
-              <div class="text-gray-500 dark:text-gray-400 truncate">{parts.join(' · ')}</div>
+              <div class="text-gray-500 dark:text-gray-400 break-words">{parts.join(' · ')}</div>
             )}
             {compileStatus.phase && (
               <div class="mt-1 pt-1 border-t border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-300">
-                <div class="truncate">
+                <div class="break-words">
                   {compileStatus.phase}
                   {(compileStatus.phase_total ?? 0) > 0 && ` (${compileStatus.phase_done ?? 0}/${compileStatus.phase_total})`}
                 </div>
                 {compileStatus.current_item && (
-                  <div class="text-gray-500 dark:text-gray-400 truncate" title={compileStatus.current_item}>
+                  <div
+                    class="mt-0.5 text-gray-500 dark:text-gray-400 break-all whitespace-normal leading-snug"
+                    title={compileStatus.current_item}
+                  >
                     {compileStatus.current_item}
+                  </div>
+                )}
+              </div>
+            )}
+            {compileStatus.worker_stopped && (
+              <div class="mt-1.5 p-2 rounded border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300">
+                <div class="font-semibold">后台编译已停止</div>
+                {compileStatus.worker_error && (
+                  <div class="mt-0.5 break-all whitespace-normal leading-snug">
+                    {compileStatus.worker_error}
                   </div>
                 )}
               </div>

@@ -276,6 +276,9 @@ compiler:
   debounce_seconds: 2
   summary_max_tokens: 4000
   article_max_tokens: 4000
+  # summary_group_max_bytes: 524288  # max bytes per Pass 1 summary group (default: 512KB)
+  # summary_chunk_min_tokens: 1000   # min tokens per Pass 1 chunk (default: 1000)
+  # max_consecutive_model_errors: 3  # consecutive model errors before halting compile/worker (default: 3)
   auto_commit: true
   auto_lint: true
   # timezone: Asia/Shanghai   # IANA timezone for user-facing timestamps (default: UTC)
@@ -365,6 +368,9 @@ embed:
 
 compiler:
   max_parallel: 4
+  # summary_group_max_bytes: 524288  # max bytes per Pass 1 summary group (default: 512KB)
+  # summary_chunk_min_tokens: 1000   # min tokens per Pass 1 chunk (default: 1000)
+  # max_consecutive_model_errors: 3  # consecutive model errors before halting compile/worker (default: 3)
   auto_commit: true
   auto_lint: true
 

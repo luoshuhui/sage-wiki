@@ -46,7 +46,7 @@ func (p *CompletenessPass) Run(ctx *LintContext) ([]Finding, error) {
 		return nil, nil // no concepts dir yet
 	}
 
-	linkRe := regexp.MustCompile(`\[\[([^\]]+)\]\]`)
+	linkRe := regexp.MustCompile(`\[\[([^\[\]\r\n]+)\]\]`)
 	existingFiles := map[string]bool{}
 	for _, e := range entries {
 		name := strings.TrimSuffix(e.Name(), ".md")

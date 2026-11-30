@@ -115,6 +115,29 @@ func (g *ModelErrorGuard) Err() error {
 	return fmt.Errorf("%w (%d consecutive errors): %v", ErrModelErrorThreshold, count, lastErr)
 }
 
+type modelErrorGuardCtxKey struct{}
+
+// WithModelErrorGuard attaches a ModelErrorGuard to ctx so optional passes
+// (Pass 2b triples, Pass 4 entity resolution and community summaries) share
+// the same consecutive-error circuit breaker without widening their signatures.
+func WithModelErrorGuard(ctx context.Context, g *ModelErrorGuard) context.Context {
+	if g == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, modelErrorGuardCtxKey{}, g)
+}
+
+func modelErrorGuardFromContext(ctx context.Context) *ModelErrorGuard {
+	if ctx == nil {
+		return nil
+	}
+	g, _ := ctx.Value(modelErrorGuardCtxKey{}).(*ModelErrorGuard)
+	return g
+}
+
 // isIgnoredAutoEmbedError reports whether an embedding HTTP 400/404 should degrade
 // gracefully because no dedicated embedding model was explicitly configured.
 func isIgnoredAutoEmbedError(cfg *config.Config, err error) bool {

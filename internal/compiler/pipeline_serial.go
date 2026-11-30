@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 
 	"github.com/xoai/sage-wiki/internal/log"
 	"github.com/xoai/sage-wiki/internal/manifest"
@@ -51,6 +52,40 @@ func runTiersSerial(projectDir string, run *compileRun, cliToken string, wc work
 
 	guard := NewModelErrorGuard(cfg.Compiler.MaxConsecutiveModelErrorsOrDefault(), serialCancel)
 
+	// Test-only sabotage seam (SPEC-09 AC-P2): ShuffleSourcesForTest is nil in
+	// production. When set, claim the batch up front and drain it in the
+	// shuffled allSources order instead of SQLite's canonical source_path order.
+	var sabotagedQueue []CompileItem
+	if ShuffleSourcesForTest != nil {
+		orderByPath := make(map[string]int, len(allSources))
+		for i, s := range allSources {
+			orderByPath[s.Path] = i
+		}
+		seenClaimed := make(map[string]bool, len(allSources))
+		for _, tier := range []int{3, 1, 0} {
+			claimed, claimErr := run.itemStore.Claim(tier, cliToken, cliLeaseTTL, claimDrainLimit)
+			if claimErr != nil {
+				log.Error("serial queue claim failed", "tier", tier, "error", claimErr)
+				run.result.Errors++
+				return
+			}
+			for _, it := range claimed {
+				if !seenClaimed[it.SourcePath] {
+					seenClaimed[it.SourcePath] = true
+					sabotagedQueue = append(sabotagedQueue, it)
+				}
+			}
+		}
+		sort.SliceStable(sabotagedQueue, func(i, j int) bool {
+			oi, oki := orderByPath[sabotagedQueue[i].SourcePath]
+			oj, okj := orderByPath[sabotagedQueue[j].SourcePath]
+			if oki && okj {
+				return oi < oj
+			}
+			return oki
+		})
+	}
+
 	processedTier3 := 0
 	for step := 1; parentCtx.Err() == nil && !run.budgetExhausted && !guard.Tripped(); step++ {
 		var claimTiers []int
@@ -68,19 +103,29 @@ func runTiersSerial(projectDir string, run *compileRun, cliToken string, wc work
 		docToken := fmt.Sprintf("%s-%d", cliToken, step)
 		var target CompileItem
 		claimedAny := false
-		for _, tier := range claimTiers {
-			items, claimErr := run.itemStore.Claim(tier, docToken, cliLeaseTTL, 1)
-			if claimErr != nil {
-				log.Error("serial queue claim failed", "tier", tier, "error", claimErr)
-				run.result.Errors++
-				return
+		if ShuffleSourcesForTest != nil {
+			if len(sabotagedQueue) == 0 {
+				break
 			}
-			if len(items) == 0 {
-				continue
-			}
-			target = items[0]
+			target = sabotagedQueue[0]
+			sabotagedQueue = sabotagedQueue[1:]
+			docToken = cliToken
 			claimedAny = true
-			break
+		} else {
+			for _, tier := range claimTiers {
+				items, claimErr := run.itemStore.Claim(tier, docToken, cliLeaseTTL, 1)
+				if claimErr != nil {
+					log.Error("serial queue claim failed", "tier", tier, "error", claimErr)
+					run.result.Errors++
+					return
+				}
+				if len(items) == 0 {
+					continue
+				}
+				target = items[0]
+				claimedAny = true
+				break
+			}
 		}
 		if !claimedAny {
 			break

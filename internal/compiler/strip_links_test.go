@@ -215,3 +215,26 @@ func TestStripBrokenWikilinks_AliasSyntax(t *testing.T) {
 		t.Errorf("got %q, want %q", string(got), want)
 	}
 }
+
+func TestStripBrokenWikilinks_UnclosedBracketDoesNotCascade(t *testing.T) {
+	dir := t.TempDir()
+	conceptsDir := filepath.Join(dir, "wiki", "concepts")
+	os.MkdirAll(conceptsDir, 0755)
+	os.WriteFile(filepath.Join(conceptsDir, "valid-a.md"), []byte("# Valid A"), 0644)
+	os.WriteFile(filepath.Join(conceptsDir, "valid-b.md"), []byte("# Valid B"), 0644)
+
+	orig := "Intro with unclosed [[broken-typo】 here.\n\n- [[valid-a]]\n- [[valid-b]]\n"
+	os.WriteFile(filepath.Join(conceptsDir, "host.md"), []byte(orig), 0644)
+
+	stats, err := StripBrokenWikilinks(dir, "wiki", nil)
+	if err != nil {
+		t.Fatalf("StripBrokenWikilinks: %v", err)
+	}
+	if stats.LinksStripped != 0 || stats.ArticlesEdited != 0 {
+		t.Fatalf("unclosed [[ must not strip valid links across lines, got %+v", stats)
+	}
+	got, _ := os.ReadFile(filepath.Join(conceptsDir, "host.md"))
+	if string(got) != orig {
+		t.Fatalf("file content corrupted:\n got: %q\nwant: %q", string(got), orig)
+	}
+}

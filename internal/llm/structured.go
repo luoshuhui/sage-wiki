@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/xoai/sage-wiki/internal/log"
@@ -25,6 +26,28 @@ func SetBackoffDelayForTest(fn func(attempt int) time.Duration) (restore func())
 	prev := backoffDelayFn
 	backoffDelayFn = fn
 	return func() { backoffDelayFn = prev }
+}
+
+// isRetryableTransportErr reports whether an http.Client.Do failure is a
+// transient socket/connection drop (EOF, unexpected EOF, connection reset,
+// broken pipe) worth retrying. Context cancellations, per-call timeouts, and
+// connection-refused errors fail fast.
+func isRetryableTransportErr(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, syscall.ECONNREFUSED) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNABORTED) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unexpected eof") ||
+		strings.Contains(msg, "connection reset by peer") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "server closed idle connection")
 }
 
 // doWithRetry executes buildReq with the direct path's retry discipline —
@@ -78,10 +101,26 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request
 
 		resp, err := c.client.Do(req)
 		if err != nil {
+			reqErr := reqCtx.Err()
 			if cancelAttempt != nil {
 				cancelAttempt()
 			}
 			log.Debug("llm request failed", "provider", c.ProviderName(), "path", req.URL.Path, "attempt", attempt+1, "duration", time.Since(start).Round(time.Millisecond), "error", err)
+			if reqErr == nil && isRetryableTransportErr(ctx, err) {
+				delay := backoffDelayFn(attempt)
+				log.Warn("llm transport error, retrying", "error", err, "attempt", attempt+1, "delay", delay)
+				if attempt+1 < maxAttempts {
+					select {
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					case <-time.After(delay):
+					}
+					metrics.CounterNamed("llm_retries_total").Inc()
+				}
+				lastStatusCode = 0
+				lastErr = fmt.Errorf("llm: request failed: %w", err)
+				continue
+			}
 			return nil, fmt.Errorf("llm: request failed: %w", err)
 		}
 

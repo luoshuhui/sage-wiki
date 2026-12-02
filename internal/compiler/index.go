@@ -26,8 +26,15 @@ var parserRegistry = parsers.NewRegistry()
 // Uses "src:" prefix on entry IDs to distinguish from compiled article entries.
 // Skips sources that already have a compiled entry (non-prefixed) in FTS5.
 func indexRawSources(projectDir string, sources []CompileItem, memStore store.EntryStore, items store.CompileItemStore, progress *Progress, extractOpts ...extract.ExtractOpts) int {
+	var ctx context.Context
+	if len(extractOpts) > 0 {
+		ctx = extractOpts[0].Ctx
+	}
 	indexed := 0
 	for _, src := range sources {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
 		if progress != nil {
 			progress.ItemStart(src.SourcePath)
 		}
@@ -46,6 +53,9 @@ func indexRawSources(projectDir string, sources []CompileItem, memStore store.En
 		absPath := resolveSourcePath(projectDir, src.SourcePath)
 		content, err := extract.Extract(absPath, src.FileType, extractOpts...)
 		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				break
+			}
 			log.Warn("tier 0 index: extract failed", "path", src.SourcePath, "error", err)
 			if merr := items.MarkError(src.SourcePath, err); merr != nil {
 				log.Warn("mark error failed", "path", src.SourcePath, "error", merr)
@@ -167,8 +177,13 @@ func indexAndEmbedSourcesWithGuard(
 	guard *ModelErrorGuard,
 	extractOpts ...extract.ExtractOpts,
 ) (indexed, embedded int, embedFailed bool) {
+	exOpts := extract.WithContext(ctx, extractOpts...)
+
 	// Step 1: FTS5 index any sources not yet indexed
 	for _, src := range sources {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
 		if src.PassIndexed {
 			continue
 		}
@@ -183,8 +198,11 @@ func indexAndEmbedSourcesWithGuard(
 		}
 
 		absPath := resolveSourcePath(projectDir, src.SourcePath)
-		content, err := extract.Extract(absPath, src.FileType, extractOpts...)
+		content, err := extract.Extract(absPath, src.FileType, exOpts...)
 		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				break
+			}
 			log.Warn("tier 1 index: extract failed", "path", src.SourcePath, "error", err)
 			if merr := items.MarkError(src.SourcePath, err); merr != nil {
 				log.Warn("mark error failed", "path", src.SourcePath, "error", merr)
@@ -288,10 +306,16 @@ func indexAndEmbedSourcesWithGuard(
 			defer wg.Done()
 			defer release()
 
+			if ctx != nil && ctx.Err() != nil {
+				return
+			}
 			s := p.src
 			absPath := resolveSourcePath(projectDir, s.SourcePath)
-			content, err := extract.Extract(absPath, s.FileType, extractOpts...)
+			content, err := extract.Extract(absPath, s.FileType, exOpts...)
 			if err != nil {
+				if ctx != nil && ctx.Err() != nil {
+					return
+				}
 				log.Warn("tier 1 embed: extract failed", "path", s.SourcePath, "error", err)
 				p.extractErr = err
 				if progress != nil {
@@ -309,22 +333,47 @@ func indexAndEmbedSourcesWithGuard(
 			}
 
 			p.chunks = extract.ChunkText(content.Text, chunkSize, chunkOverlap)
-			log.Info("tier 1 embed start", "path", s.SourcePath, "chunks", len(p.chunks))
+			stageLog, cachedVecs, reused := openStageEmbeds(projectDir, s.SourcePath, stageEmbedsMeta{
+				SourceHash:   s.Hash,
+				Model:        embedder.Name(),
+				Dimensions:   embedder.Dimensions(),
+				ChunkSize:    chunkSize,
+				ChunkOverlap: chunkOverlap,
+				TotalChunks:  len(p.chunks),
+			})
+			if stageLog != nil {
+				defer stageLog.Close()
+			}
+			if reused > 0 {
+				log.Info("tier 1 embed resume", "path", s.SourcePath, "reused", reused, "total_chunks", len(p.chunks))
+			} else {
+				log.Info("tier 1 embed start", "path", s.SourcePath, "chunks", len(p.chunks))
+			}
 			if progress != nil {
-				progress.ItemStart(fmt.Sprintf("%s (0/%d chunks)", filepath.Base(s.SourcePath), len(p.chunks)))
+				progress.ItemStart(fmt.Sprintf("%s (%d/%d chunks)", filepath.Base(s.SourcePath), reused, len(p.chunks)))
 			}
 
 			// Embed each chunk sequentially (same pattern as write.go:250-260)
 			p.chunkEmbeddings = make([][]float32, len(p.chunks))
+			if cachedVecs != nil {
+				copy(p.chunkEmbeddings, cachedVecs)
+			}
 			p.allChunksOK = true
+			doneChunks := reused
 			for i, c := range p.chunks {
+				if p.chunkEmbeddings[i] != nil {
+					continue
+				}
 				if (ctx != nil && ctx.Err() != nil) || (guard != nil && guard.Tripped()) {
 					p.allChunksOK = false
 					break
 				}
-				vec, err := embedder.Embed(c.Text)
+				vec, err := embed.EmbedWithContext(ctx, embedder, c.Text)
 				if err != nil {
 					p.allChunksOK = false
+					if ctx != nil && ctx.Err() != nil {
+						break
+					}
 					if bp != nil && llm.IsRateLimitError(err) {
 						delay := bp.OnRateLimit()
 						log.Warn("embedding rate limited", "delay", delay)
@@ -343,14 +392,22 @@ func indexAndEmbedSourcesWithGuard(
 					guard.RecordSuccess()
 				}
 				p.chunkEmbeddings[i] = vec
+				if stageLog != nil {
+					if aerr := stageLog.Append(i, vec); aerr != nil {
+						log.Warn("stage embeds: append failed", "path", s.SourcePath, "chunk", i, "error", aerr)
+					}
+				}
 				if bp != nil {
 					bp.OnSuccess()
 				}
-				log.Debug("tier 1 chunk embedded", "path", s.SourcePath, "chunk", i+1, "total_chunks", len(p.chunks))
-				if (i+1)%20 == 0 && i+1 < len(p.chunks) {
-					log.Info("tier 1 embed progress", "path", s.SourcePath, "chunk", i+1, "total_chunks", len(p.chunks))
+				doneChunks++
+				log.Debug("tier 1 chunk embedded", "path", s.SourcePath, "chunk", doneChunks, "total_chunks", len(p.chunks))
+				if doneChunks < len(p.chunks) && (len(p.chunks) <= 20 || doneChunks%10 == 0) {
+					if doneChunks%20 == 0 {
+						log.Info("tier 1 embed progress", "path", s.SourcePath, "chunk", doneChunks, "total_chunks", len(p.chunks))
+					}
 					if progress != nil {
-						progress.ItemStart(fmt.Sprintf("%s (%d/%d chunks)", filepath.Base(s.SourcePath), i+1, len(p.chunks)))
+						progress.ItemStart(fmt.Sprintf("%s (%d/%d chunks)", filepath.Base(s.SourcePath), doneChunks, len(p.chunks)))
 					}
 				}
 			}
@@ -395,6 +452,7 @@ func indexAndEmbedSourcesWithGuard(
 			embedFailed = true
 		}
 		if p.empty {
+			removeStageEmbeds(projectDir, s.SourcePath)
 			continue
 		}
 
@@ -459,6 +517,7 @@ func indexAndEmbedSourcesWithGuard(
 			if err := items.MarkPass(s.SourcePath, "embedded"); err != nil {
 				log.Warn("mark pass failed", "path", s.SourcePath, "pass", "embedded", "error", err)
 			}
+			removeStageEmbeds(projectDir, s.SourcePath)
 		}
 		embedded++
 	}

@@ -49,7 +49,10 @@ type WebServer struct {
 	embedder     embed.Embedder
 	cfg          *config.Config
 	wsClients    map[chan string]bool
+	wsConns      map[net.Conn]bool
 	wsMu         sync.Mutex
+	shutdownCh   chan struct{}
+	shutdownOnce sync.Once
 	queryRunning atomic.Int32 // concurrent query limiter
 
 	// pollInterval is the output-watch polling fallback interval (default
@@ -95,6 +98,8 @@ func NewWebServer(projectDir string, progress ...*compiler.Progress) (*WebServer
 		embedder:   a.Embedder(),
 		cfg:        a.Config,
 		wsClients:  make(map[chan string]bool),
+		wsConns:    make(map[net.Conn]bool),
+		shutdownCh: make(chan struct{}),
 	}
 	if len(progress) > 0 {
 		s.progress = progress[0]
@@ -182,11 +187,27 @@ func (s *WebServer) Handler() http.Handler {
 	return s.securityMiddleware(mux)
 }
 
+func (s *WebServer) beginShutdown() {
+	s.shutdownOnce.Do(func() {
+		if s.shutdownCh != nil {
+			close(s.shutdownCh)
+		}
+		s.wsMu.Lock()
+		for conn := range s.wsConns {
+			_ = conn.Close()
+		}
+		s.wsMu.Unlock()
+	})
+}
+
 // Serve builds the HTTP server with hardened timeouts, starts it, and shuts it
 // down gracefully when ctx is cancelled (SIGINT/SIGTERM from the caller). It
 // blocks until the server stops or errors.
 func (s *WebServer) Serve(ctx context.Context, addr string) error {
 	defer metrics.LogSnapshot() // P2-2 shutdown snapshot
+	if s.shutdownCh == nil {
+		s.shutdownCh = make(chan struct{})
+	}
 	s.httpSrv = &http.Server{
 		Addr:              addr,
 		Handler:           s.Handler(),
@@ -216,12 +237,15 @@ func (s *WebServer) Serve(ctx context.Context, addr string) error {
 
 	select {
 	case err := <-errCh:
+		s.beginShutdown()
 		return err
 	case <-ctx.Done():
 		log.Info("web UI shutting down")
+		s.beginShutdown()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := s.httpSrv.Shutdown(shutdownCtx); err != nil {
+			_ = s.httpSrv.Close()
 			return fmt.Errorf("web: graceful shutdown: %w", err)
 		}
 		return <-errCh
@@ -1030,6 +1054,8 @@ func (s *WebServer) handleCompileProgress(w http.ResponseWriter, r *http.Request
 		select {
 		case <-r.Context().Done():
 			return
+		case <-s.shutdownCh:
+			return
 		case ev, ok := <-events:
 			if !ok {
 				return
@@ -1093,9 +1119,18 @@ func (s *WebServer) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	ch := make(chan string, 4)
 	s.wsMu.Lock()
 	s.wsClients[ch] = true
+	if s.wsConns == nil {
+		s.wsConns = make(map[net.Conn]bool)
+	}
+	s.wsConns[conn] = true
 	s.wsMu.Unlock()
 
-	defer conn.Close()
+	defer func() {
+		s.wsMu.Lock()
+		delete(s.wsConns, conn)
+		s.wsMu.Unlock()
+		conn.Close()
+	}()
 
 	// Send messages to client
 	go func() {

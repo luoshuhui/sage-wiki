@@ -2,7 +2,9 @@ package embed
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -567,5 +569,32 @@ func TestAPIEmbedder_DebugRequestLogs(t *testing.T) {
 	}
 	if strings.Contains(out, "sk-secret") {
 		t.Errorf("API key leaked into debug logs:\n%s", out)
+	}
+}
+
+func TestAPIEmbedder_EmbedContextCancelsPromptly(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer server.Close()
+
+	e := &APIEmbedder{provider: "openai", model: "x", apiKey: "sk", baseURL: server.URL, dims: 3}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	_, err := EmbedWithContext(ctx, e, "slow embedding text")
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("EmbedWithContext err = %v, want context.Canceled", err)
+	}
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("EmbedWithContext did not cancel promptly: %v", elapsed)
 	}
 }

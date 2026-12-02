@@ -1,8 +1,8 @@
 # sage-wiki 本地定制修改记录
 
-日期：2026-11-25（最后更新：2026-11-30）  
+日期：2026-11-25（最后更新：2026-12-01）  
 源码仓库：`/Users/luoshuhui/工程/sage-wiki`  
-二进制安装路径：`/Users/luoshuhui/bin/sage-wiki`（带 `-tags webui` 构建，34,113,426 字节）
+二进制安装路径：`/Users/luoshuhui/bin/sage-wiki`（带 `-tags webui` 构建，34,231,858 字节）
 
 ## 概述
 
@@ -224,12 +224,61 @@
   - 新增 `.sage/stage-summaries/<sha256[:8]>.json` 组级断点缓存（校验 `source_hash`、`context_hash`、`model`、`max_group_bytes`、`chunk_min_tokens`、`total_groups`），多组大书摘要每完成一组即时原子落盘，中断重跑直接从断点组续传；整书摘要写盘、`--force`、`--fresh`、删除源或 `lint pipeline` 重置 `summarized` 时自动清理对应缓存。
   - 将 `ModelErrorGuard` 经上下文透传进 `summarizeChunksWithCache` 与 `synthesizeHierarchicalWithProgress`，单组/单层合成成功即调用 `RecordSuccess()` 清零连续失败计数，避免长文档偶发网络抖动误触发连续错误熔断。
   - 新增 `TestSummarizeChunksWithCache_ResumesFromFailedGroupAndResetsGuard`，并同步更新 `scripts/determinism-allowlist.txt`。
+  - 扩展 `stageSummariesRecord` 与 `synthesizeHierarchicalWithCache`：分层合成阶段逐批上报实时进度（`<书名> (synthesizing tier N: i/M, K summaries)`），并在 `.sage/stage-summaries/` 内同步落盘合成层与已完成批次，支持中断后从断点批次续跑；新增 `TestSynthesizeHierarchicalWithCache_BatchProgressAndResume`。
 - **`internal/compiler/write.go`、`strip_links_test.go`、`internal/linter/passes.go`**
   - 将全部 3 处双链正则由 `\[\[([^\]]+)\]\]` 收紧为 `\[\[([^\[\]\r\n]+)\]\]`（并在 `StripBrokenWikilinks` 复用包级 `wikilinkRe`），修复未闭合 `[[` 跨行连锁吞噬后续合法双链的问题，新增 `TestStripBrokenWikilinks_UnclosedBracketDoesNotCascade`。
+
+### 十八、全流水线及时落盘、断点续编与实时进度补齐（2026-11-30 新增）
+
+- **Pass 3 写文章有序流式落盘与概念级断点（`internal/compiler/write.go`、`fullpipeline.go`、`reextract.go`、`write_deferred_test.go`）**
+  - `WriteArticles` 改为严格按输入顺序的有序头部流式应用（ordered-head streaming apply）：保留 SPEC-04 D3 SQLite rowid 确定性顺序，同时每完成一篇即落盘文件/DB、调用 `OnArticleApplied` 更新 `.sage/stage-concepts/` 的 `written_concepts`，并实时触发 `Progress.ItemDone`/`ItemError`。
+  - 恢复编译及 `ReExtract` 时自动跳过已落盘且磁盘文件非空的概念文章，新增 `TestDeferredWrite_StreamingApplyAndResume`。
+- **Tier 1 分块向量化追加式二进制断点（`internal/compiler/stage_embeds.go`、`stage_embeds_test.go`、`index.go`、`batch_state.go`、`pipeline.go`、`pipeline_lint.go`）**
+  - 为多块大文档新增 `.sage/stage-embeds/<sha256[:8]>.bin` 追加式二进制日志（校验文件哈希、模型、维度、切块参数），每嵌入 1 个分块即追加落盘，崩溃尾部半截记录自动截断恢复，重跑零重复 API 请求；SQLite 提交完成后与 `--fresh`/删源/`lint pipeline` 重置时自动清理。
+- **启动对账进度与 Pass 2 去重缓存向量写回（`internal/wiki/reconcile.go`、`cmd/sage-wiki/main.go`、`internal/compiler/dedup.go`、`dedup_test.go`）**
+  - 新增 `wiki.ReconcileBackendWithProgress`，启动对账输出 `INFO` 日志及实际重建时的 stderr 进度并响应 `ctx.Err()` 取消。
+  - `DedupCache.Seed` 将 API 回退生成的概念向量写回 `vecStore.Upsert("concept:"+name, vec)` 并上报进度，二次 `Seed` 零重复请求。
+- **`compile --re-embed` 与 `sage-wiki reindex` 分批短事务、断点续编与工作区锁（`internal/compiler/reembed.go`、`backfill.go`、`reembed_backfill_test.go`、`cmd/sage-wiki/main.go`、`cmd/sage-wiki/reindex_cmd.go`）**
+  - 新增 `ReEmbedWithOpts`：Phase 2 移除跨网络长事务，改为每 20 个 chunk 短事务落盘并维护 `.sage/reembed-checkpoint.json` 与实时进度；CLI 接入工作区排他锁与信号取消。
+  - 新增 `BackfillChunksWithContext`：新增 `.sage/reindex-checkpoint.json` 文档级断点、文档/分块级进度上报及中断保护；`reindex` CLI 接入工作区排他锁与信号取消。
+- **Pass 2b / Pass 4 进度透传（`internal/compiler/progress.go`、`extract_triples.go`、`resolve_entities.go`、`communities.go`、`fullpipeline.go`、`reextract.go`）**
+  - 新增 `WithProgressContext`，在不改变导出签名的前提下为三元组抽取、实体消歧与社区摘要补充阶段与逐项实时进度上报，并同步更新 `scripts/determinism-allowlist.txt`。
+
+### 十九、修复 Ctrl-C 无法中断与停机卡死问题（2026-11-30 新增）
+
+- **后台 Worker 取消死循环修复（`internal/compiler/worker.go`、`worker_cycle.go`、`worker_test.go`）**
+  - `Worker.Run` 在循环头及每轮 `cycle` 结束后立即检查 `ctx.Err() != nil` 退出，避免 `worked == true` 触发无限空转。
+  - `processCycle` 入口及返回前均检查 `ctx.Err()`，取消时不认领新任务且返回 `(false, nil)`；新增 `TestWorker_ExitsImmediatelyWhenCancelledWhileWorking`。
+- **Web UI SSE/WebSocket 秒级优雅停机与全命令双按强退（`internal/web/server.go`、`compile_progress_test.go`、`cmd/sage-wiki/main.go`、`reindex_cmd.go`、`lint_pipeline.go`）**
+  - `WebServer.Serve` 关闭前通过 `beginShutdown()` 立即关闭 `shutdownCh` 与活跃 WebSocket 连接，`/api/compile/progress` SSE 处理器同步监听 `shutdownCh` 毫秒级退出，不再卡住 10 秒超时；新增 `TestGracefulShutdown_WithActiveSSEClient`。
+  - 统一 `interruptContext()` 替换分散的 `signal.NotifyContext`（覆盖 `serve --ui`、HTTP/multi/MCP `serve`、`compile`、`--re-embed`、`--re-extract`、`reindex`、`lint pipeline`）：首次 Ctrl-C 取消上下文并优雅收尾，再次 Ctrl-C 立即以退出码 130 强制退出，且在 `runServe` 中早于 `reconcileStartup` 与 `defer deps.Close()` 注册以确保收尾期间依然可强退。
+- **消除 LLM 限速、退避休眠与 Embedding 请求的不可中断阻塞（`internal/llm/client.go`、`structured.go`、`client_ctx_test.go`、`internal/embed/embed.go`、`embed_test.go`、`internal/compiler/summarize.go`、`write.go`、`index.go`、`dedup.go`、`fullpipeline.go`、`reextract.go`、`reembed.go`、`backfill.go`、`internal/wiki/reconcile.go`）**
+  - LLM `rateLimiter.waitCtx(ctx)` 与 Pass 1/3 限流退避 `sleepWithContext(ctx, delay)` 全部改为响应 `ctx.Done()`；新增 `TestRateLimiter_WaitCtxAbortsOnCancel`。
+  - `internal/embed` 新增可选接口 `ContextEmbedder` 与 `EmbedWithContext(ctx, e, text)`，为 `APIEmbedder` / `OllamaEmbedder` 的 HTTP 请求、重试退避及限速器全面接入 `ctx` 取消并接入全部编译/对账/重建路径；新增 `TestAPIEmbedder_EmbedContextCancelsPromptly`。
+
+### 二十、按 `sources[].path` 配置多 PDF 提取器与 `.sage/extract-cache/` 磁盘缓存（2026-12-01 新增）
+
+- **配置模型与校验（`internal/config/config.go`、`pdf_extractor_test.go`、`internal/compiler/compilekey.go`）**
+  - 为 `Source` 新增 `pdf_extractor` 字段，为顶层 `Config` 新增 `pdf_extractors` 映射（`PDFExtractorConfig`，支持内置 `pdftotext`、本地 `docling` CLI、本地/远程 `mineru` V1 HTTP API 及自定义命名条目）。
+  - 提取公共路径边界最长前缀匹配辅助方法 `sourceForPath`，新增 `PDFExtractorForPath`、`ResolvePDFExtractor` 与 `validatePDFExtractors`（校验提取器存在性、类型、`mineru` 的 `tier`/`ocr_mode` 及非负超时/轮询参数）。
+  - 在 `compilekey.go` 策略表注册 `pdf_extractors`，不改变既有编译键基线。
+- **多后端 PDF 提取器、进程组中断与磁盘缓存（`internal/extract/extract.go`、`pdf.go`、`pdf_extractors.go`、`pdf_proc_unix.go`、`pdf_proc_other.go`、`pdf_extractors_test.go`）**
+  - 为 `ExtractOpts` 新增 `ProjectDir`、`Config`、`Ctx` 及辅助函数 `WithContext`，支持全链路透传取消信号。
+  - 升级内置 `pdftotext` 默认超时至 60s（可配置）、补齐 `"--"` 参数分隔符与 Unix 进程组级取消（`Setpgid` + `cmd.Cancel` 杀 `-pid`），取消时不回退纯 Go 解析；纯 Go 回退路径逐页检查 `ctx.Err()`。
+  - 实现本地 `docling` CLI 后端（`convert --to md --image-export-mode placeholder`、`--device`、`--artifacts-path`、默认超时 3600s、配置 `artifacts_path` 时自动注入 `HF_HUB_OFFLINE=1`、8 KiB 固定上限尾部 `stderr` 缓冲、30s 运行心跳日志与进程组取消）。
+  - 实现 `mineru` V1 HTTP API 后端（对 `localhost`/`127.0.0.1`/`::1` 自动绕过系统代理、默认总超时 7200s，完整支持 `/v1/uploads` sha256 去重与流式 `PUT` 上传、`/complete`、`/v1/parse/jobs` 提交、单次 30s 请求超时且容忍最多连续 10 次 5xx/网络瞬时抖动的可中断轮询、30s 进度日志、取消时自动 `DELETE /v1/parse/jobs/{id}`、`/v1/files/{id}/content` 下载 Markdown）。
+  - 对 `docling`/`mineru` 启用 `.sage/extract-cache/<key>.md` 原子磁盘缓存（键由 `pdf_sha256` 与脱敏后的提取器配置指纹生成，不含 `api_key`），同一 PDF 在 Tier 0 / Tier 1 / Pass 1 / 质量打分 / `lint pipeline` / `reindex` 之间仅解析一次；默认 `pdftotext` 不生成缓存目录以保持 parity 黄金基线一致。
+- **全编译与重建路径透传（`internal/compiler/pipeline.go`、`pipeline_serial.go`、`index.go`、`fullpipeline.go`、`summarize.go`、`pipeline_lint.go`、`worker_cycle.go`、`backfill.go`、`cmd/sage-wiki/reindex_cmd.go`）**
+  - 新增 `buildExtractOpts` / `BuildExtractOpts` 统一构造提取选项，覆盖 CLI `compile`、`serve` 后台 Worker、batch 模式、`lint pipeline`、`BackfillChunksWithContext` 与 `sage-wiki reindex`。
+  - 在 Tier 0 / Tier 1 / Pass 1 / `reindex` 提取失败时识别 `ctx.Err()`，Ctrl-C 中断时直接退出且不误记 `MarkError`。
 
 ---
 
 ## 仓库外项目配置与清单修复
+
+- **`/Users/luoshuhui/Documents/sage-wiki/STEM/config.yaml`（2026-12-01 更新）**
+  - 按目录配置 `pdf_extractor`：`ReadItLater/pdf` 使用 `pdftotext`，`Research.资料` 使用 `mineru`，`计算机科学/llmwiki` 使用 `docling`，其余 5 个源保持默认不变。
+  - 新增 `pdf_extractors` 区块，指向本机 `/Users/luoshuhui/.local/bin/docling`（`device: cpu`、`artifacts_path: /Users/luoshuhui/models/docling-models`、`image_export_mode: placeholder`、`timeout_seconds: 3600`）与本地 MinerU API `http://127.0.0.1:8000`（`ocr_mode: auto`、`timeout_seconds: 7200`），并设置 `limits.compile_doc_timeout: 2h`。
 
 - **`/Users/luoshuhui/Documents/sage-wiki/Science/config.yaml`**
   - 在 `compiler:` 下新增 `summary_group_max_bytes: 90000`（~90 KB，适配 `gemini-web2api` 128 KB 协议请求上限）。

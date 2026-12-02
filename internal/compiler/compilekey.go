@@ -554,6 +554,7 @@ var subsetPolicy = map[string]string{
 
 	"parsers.external":       "",
 	"parsers.trust_external": "",
+	"pdf_extractors":         "pdf extraction backend config; preserves existing compile-key baseline",
 
 	"search.chunk_size":             "",
 	"search.chunk_overlap_tokens":   "",

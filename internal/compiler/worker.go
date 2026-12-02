@@ -132,12 +132,18 @@ func NewWorker(deps WorkerDeps) *Worker {
 func (w *Worker) Run(ctx context.Context) error {
 	w.requeueExpired()
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
 		worked, err := w.cycle(ctx)
 		if err != nil {
 			log.Error("worker cycle failed", "error", err)
 			if errors.Is(err, ErrModelErrorThreshold) {
 				return err
 			}
+		}
+		if ctx.Err() != nil {
+			return nil
 		}
 		if worked {
 			continue // drain: loop immediately while items flow (spec C3 step 9)

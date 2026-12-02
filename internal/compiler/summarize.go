@@ -177,7 +177,7 @@ func Summarize(opts SummarizeOpts) []SummaryResult {
 				if opts.Backpressure != nil && llm.IsRateLimitError(result.Error) {
 					delay := opts.Backpressure.OnRateLimit()
 					log.Warn("rate limited, backing off", "delay", delay, "new_limit", opts.Backpressure.CurrentLimit())
-					time.Sleep(delay)
+					sleepWithContext(opts.Ctx, delay)
 				}
 				if !result.Cancelled && !errors.Is(result.Error, context.Canceled) && opts.ModelErrors != nil {
 					if opts.ModelErrors.RecordError(result.Error) {
@@ -205,6 +205,22 @@ func Summarize(opts SummarizeOpts) []SummaryResult {
 
 	wg.Wait()
 	return results
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	if ctx == nil || ctx.Done() == nil {
+		time.Sleep(d)
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }
 
 func summarizeOne(
@@ -317,8 +333,11 @@ func summarizeOneWithProgress(
 
 	// Extract source content
 	absPath := resolveSourcePath(projectDir, info.Path)
-	content, err := extract.Extract(absPath, info.Type, extractOpts...)
+	content, err := extract.Extract(absPath, info.Type, extract.WithContext(ctx, extractOpts...)...)
 	if err != nil {
+		if ctx != nil && ctx.Err() != nil {
+			result.Cancelled = true
+		}
 		result.Error = fmt.Errorf("extract: %w", err)
 		return result
 	}
@@ -388,7 +407,7 @@ func summarizeOneWithProgress(
 		}
 
 		// Hierarchical synthesis: reduce in groups until we have a single summary
-		summaryText, err = synthesizeHierarchicalWithProgress(ctx, chunkSummaries, info.Path, client, model, maxTokens, maxGroupBytes, language, temp, progress)
+		summaryText, err = synthesizeHierarchicalWithCache(ctx, projectDir, contextHash, info, chunkSummaries, client, model, maxTokens, chunkMinTokens, maxGroupBytes, language, temp, progress)
 		if err != nil {
 			result.Error = err
 			return result
@@ -506,13 +525,16 @@ const (
 )
 
 type stageSummariesRecord struct {
-	SourceHash     string   `json:"source_hash"`
-	ContextHash    string   `json:"context_hash,omitempty"`
-	Model          string   `json:"model"`
-	MaxGroupBytes  int      `json:"max_group_bytes"`
-	ChunkMinTokens int      `json:"chunk_min_tokens"`
-	TotalGroups    int      `json:"total_groups"`
-	Summaries      []string `json:"summaries"`
+	SourceHash         string   `json:"source_hash"`
+	ContextHash        string   `json:"context_hash,omitempty"`
+	Model              string   `json:"model"`
+	MaxGroupBytes      int      `json:"max_group_bytes"`
+	ChunkMinTokens     int      `json:"chunk_min_tokens"`
+	TotalGroups        int      `json:"total_groups"`
+	Summaries          []string `json:"summaries"`
+	SynthesisTier      int      `json:"synthesis_tier,omitempty"`
+	SynthesisInputs    []string `json:"synthesis_inputs,omitempty"`
+	SynthesisNextLevel []string `json:"synthesis_next_level,omitempty"`
 }
 
 func stageSummariesPath(projectDir, sourcePath string) string {
@@ -520,30 +542,36 @@ func stageSummariesPath(projectDir, sourcePath string) string {
 	return filepath.Join(projectDir, ".sage", "stage-summaries", hex.EncodeToString(h[:8])+".json")
 }
 
-func loadStageSummaries(projectDir, sourcePath string, want stageSummariesRecord) []string {
-	out := make([]string, want.TotalGroups)
+func loadStageSummariesRecord(projectDir, sourcePath string, want stageSummariesRecord) (stageSummariesRecord, bool) {
 	if projectDir == "" || sourcePath == "" || want.TotalGroups <= 1 {
-		return out
+		return stageSummariesRecord{}, false
 	}
 	data, err := os.ReadFile(stageSummariesPath(projectDir, sourcePath))
 	if err != nil {
-		return out
+		return stageSummariesRecord{}, false
 	}
 	var rec stageSummariesRecord
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return out
+		return stageSummariesRecord{}, false
 	}
 	if rec.TotalGroups != want.TotalGroups || len(rec.Summaries) != want.TotalGroups {
-		return out
+		return stageSummariesRecord{}, false
 	}
 	if rec.SourceHash != want.SourceHash || rec.Model != want.Model ||
 		rec.MaxGroupBytes != want.MaxGroupBytes || rec.ChunkMinTokens != want.ChunkMinTokens {
-		return out
+		return stageSummariesRecord{}, false
 	}
 	if want.ContextHash != "" && rec.ContextHash != want.ContextHash {
-		return out
+		return stageSummariesRecord{}, false
 	}
-	copy(out, rec.Summaries)
+	return rec, true
+}
+
+func loadStageSummaries(projectDir, sourcePath string, want stageSummariesRecord) []string {
+	out := make([]string, want.TotalGroups)
+	if rec, ok := loadStageSummariesRecord(projectDir, sourcePath, want); ok {
+		copy(out, rec.Summaries)
+	}
 	return out
 }
 
@@ -818,6 +846,28 @@ func groupChunksWithMaxBytesAndMinBudget(chunks []extract.Chunk, maxTokens, maxG
 	return result
 }
 
+func partitionSynthesisBatches(summaries []string, maxGroupBytes int) [][]string {
+	var batches [][]string
+	for i := 0; i < len(summaries); {
+		end := i
+		batchBytes := 0
+		for end < len(summaries) && end-i < synthesisGroupSize {
+			add := len(summaries[end]) + 8
+			if maxGroupBytes > 0 && end-i >= 2 && batchBytes+add > maxGroupBytes {
+				break
+			}
+			batchBytes += add
+			end++
+		}
+		if end == i {
+			end = i + 1
+		}
+		batches = append(batches, summaries[i:end])
+		i = end
+	}
+	return batches
+}
+
 // synthesizeHierarchical reduces summaries in tiers of synthesisGroupSize
 // until a single final summary remains.
 func synthesizeHierarchical(ctx context.Context, summaries []string, sourcePath string, client *llm.Client, model string, maxTokens, maxGroupBytes int, language string, temp *float64) (string, error) {
@@ -825,39 +875,86 @@ func synthesizeHierarchical(ctx context.Context, summaries []string, sourcePath 
 }
 
 func synthesizeHierarchicalWithProgress(ctx context.Context, summaries []string, sourcePath string, client *llm.Client, model string, maxTokens, maxGroupBytes int, language string, temp *float64, progress *Progress) (string, error) {
+	return synthesizeHierarchicalWithCache(ctx, "", "", SourceInfo{Path: sourcePath}, summaries, client, model, maxTokens, minChunkTokenBudget, maxGroupBytes, language, temp, progress)
+}
+
+func synthesizeHierarchicalWithCache(
+	ctx context.Context,
+	projectDir string,
+	contextHash string,
+	info SourceInfo,
+	summaries []string,
+	client *llm.Client,
+	model string,
+	maxTokens int,
+	chunkMinTokens int,
+	maxGroupBytes int,
+	language string,
+	temp *float64,
+	progress *Progress,
+) (string, error) {
+	sourcePath := info.Path
 	if len(summaries) == 0 {
 		return "", fmt.Errorf("synthesize: no summaries to combine for %q", sourcePath)
 	}
+	if len(summaries) == 1 {
+		return summaries[0], nil
+	}
+	if chunkMinTokens <= 0 {
+		chunkMinTokens = minChunkTokenBudget
+	}
+
+	cacheMeta := stageSummariesRecord{
+		SourceHash:     info.Hash,
+		ContextHash:    contextHash,
+		Model:          model,
+		MaxGroupBytes:  maxGroupBytes,
+		ChunkMinTokens: chunkMinTokens,
+		TotalGroups:    len(summaries),
+		Summaries:      summaries,
+	}
+
 	tier := 0
+	var resumedNext []string
+	if rec, ok := loadStageSummariesRecord(projectDir, sourcePath, cacheMeta); ok && rec.SynthesisTier > 0 && len(rec.SynthesisInputs) > 0 {
+		tier = rec.SynthesisTier - 1
+		summaries = rec.SynthesisInputs
+		resumedNext = rec.SynthesisNextLevel
+		reused := 0
+		for _, s := range resumedNext {
+			if s != "" {
+				reused++
+			}
+		}
+		log.Info("reusing staged synthesis progress", "source", sourcePath, "tier", rec.SynthesisTier, "reused_batches", reused, "input_summaries", len(summaries))
+	}
+
+	guard := modelErrorGuardFromContext(ctx)
 	for len(summaries) > 1 {
 		tier++
-		if progress != nil {
-			progress.ItemStart(fmt.Sprintf("%s (synthesizing %d summaries)", filepath.Base(sourcePath), len(summaries)))
+		batches := partitionSynthesisBatches(summaries, maxGroupBytes)
+		log.Debug("synthesis tier", "source", sourcePath, "tier", tier, "input_summaries", len(summaries), "batches", len(batches))
+
+		nextLevel := make([]string, len(batches))
+		if len(resumedNext) == len(batches) {
+			copy(nextLevel, resumedNext)
 		}
-		log.Debug("synthesis tier", "source", sourcePath, "tier", tier, "input_summaries", len(summaries))
-		var nextLevel []string
+		resumedNext = nil
 
-		for i := 0; i < len(summaries); {
-			end := i
-			batchBytes := 0
-			for end < len(summaries) && end-i < synthesisGroupSize {
-				add := len(summaries[end]) + 8
-				if maxGroupBytes > 0 && end-i >= 2 && batchBytes+add > maxGroupBytes {
-					break
-				}
-				batchBytes += add
-				end++
-			}
-			if end == i {
-				end = i + 1
-			}
-			group := summaries[i:end]
-			i = end
-
-			if len(group) == 1 {
-				nextLevel = append(nextLevel, group[0])
+		for bi, group := range batches {
+			if nextLevel[bi] != "" {
+				log.Debug("skipping cached synthesis batch", "source", sourcePath, "tier", tier, "batch", fmt.Sprintf("%d/%d", bi+1, len(batches)))
 				continue
 			}
+			if len(group) == 1 {
+				nextLevel[bi] = group[0]
+				continue
+			}
+
+			if progress != nil {
+				progress.ItemStart(fmt.Sprintf("%s (synthesizing tier %d: %d/%d, %d summaries)", filepath.Base(sourcePath), tier, bi+1, len(batches), len(summaries)))
+			}
+			log.Debug("synthesizing batch", "source", sourcePath, "tier", tier, "batch", fmt.Sprintf("%d/%d", bi+1, len(batches)), "summaries_in_batch", len(group))
 
 			synthesisPrompt := fmt.Sprintf(
 				"Combine these %d section summaries into a single coherent summary of the source document %q.\n\n%s",
@@ -870,19 +967,33 @@ func synthesizeHierarchicalWithProgress(ctx context.Context, summaries []string,
 				{Role: "user", Content: synthesisPrompt},
 			}, llm.CallOpts{Model: model, MaxTokens: maxTokens, Temperature: temp})
 			if err != nil {
-				return "", fmt.Errorf("synthesis llm: %w", err)
+				return "", fmt.Errorf("synthesis tier %d batch %d llm: %w", tier, bi+1, err)
 			}
 
 			if strings.TrimSpace(resp.Content) == "" {
-				return "", fmt.Errorf("synthesis returned empty result for %q: %s",
-					sourcePath, resp.EmptyContentDetails())
+				return "", fmt.Errorf("synthesis returned empty result for %q (tier %d batch %d): %s",
+					sourcePath, tier, bi+1, resp.EmptyContentDetails())
 			}
 
-			modelErrorGuardFromContext(ctx).RecordSuccess()
-			nextLevel = append(nextLevel, resp.Content)
+			guard.RecordSuccess()
+			nextLevel[bi] = resp.Content
+			cacheMeta.SynthesisTier = tier
+			cacheMeta.SynthesisInputs = summaries
+			cacheMeta.SynthesisNextLevel = nextLevel
+			if serr := saveStageSummaries(projectDir, sourcePath, cacheMeta); serr != nil {
+				log.Warn("stage summaries: save synthesis progress failed", "source", sourcePath, "tier", tier, "batch", bi+1, "error", serr)
+			}
 		}
 
 		summaries = nextLevel
+		if len(summaries) > 1 {
+			cacheMeta.SynthesisTier = tier + 1
+			cacheMeta.SynthesisInputs = summaries
+			cacheMeta.SynthesisNextLevel = nil
+			if serr := saveStageSummaries(projectDir, sourcePath, cacheMeta); serr != nil {
+				log.Warn("stage summaries: save synthesis tier transition failed", "source", sourcePath, "tier", tier+1, "error", serr)
+			}
+		}
 	}
 
 	return summaries[0], nil

@@ -220,7 +220,7 @@ func ReExtract(projectDir string, options ...ReExtractOption) (*CompileResult, e
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 	guard := NewModelErrorGuard(cfg.Compiler.MaxConsecutiveModelErrorsOrDefault(), cancel)
-	ctx = WithModelErrorGuard(ctx, guard)
+	ctx = WithProgressContext(WithModelErrorGuard(ctx, guard), progress)
 
 	completedList := loadReExtractCheckpoint(projectDir)
 	completedSet := make(map[string]bool, len(completedList))
@@ -292,6 +292,8 @@ func ReExtract(projectDir string, options ...ReExtractOption) (*CompileResult, e
 			if embedder != nil && cfg.Compiler.DedupStrategy != "llm" && len(concepts) > 0 {
 				dc := NewDedupCache(embedder, vecStore, cfg.Compiler.DedupThreshold)
 				dc.SetModelErrorGuard(cfg, guard)
+				dc.SetProgress(progress)
+				dc.SetContext(ctx)
 				dc.Seed(sortedConceptNames(mf.Concepts))
 				if guard.Tripped() {
 					progress.EndPhase()
@@ -380,6 +382,8 @@ func ReExtract(projectDir string, options ...ReExtractOption) (*CompileResult, e
 		if len(concepts) > 0 {
 			log.Info("Pass 3: writing articles", "source", sum.SourcePath, "concepts", len(concepts))
 			progress.StartPhase("Pass 3: Write articles", len(concepts))
+			toWrite, skipped, onArticleApplied := prepareStageWrittenResume(projectDir, cfg.Output, sum.SourcePath, srcHash, concepts, progress)
+			touched = append(touched, skipped...)
 			articles := WriteArticles(ArticleWriteOpts{
 				Ctx:                    ctx,
 				Temperature:            cfg.Compiler.CompileTemperature(),
@@ -408,10 +412,14 @@ func ReExtract(projectDir string, options ...ReExtractOption) (*CompileResult, e
 				Config:                 cfg,
 				Progress:               progress,
 				ModelErrors:            guard,
-			}, concepts)
+				OnArticleApplied:       onArticleApplied,
+			}, toWrite)
 			progress.EndPhase()
 
 			for _, ar := range articles {
+				if ar.ConceptName == "" {
+					continue
+				}
 				if ar.Error != nil {
 					result.Errors++
 					docErrors++

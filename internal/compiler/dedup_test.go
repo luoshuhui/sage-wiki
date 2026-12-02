@@ -323,4 +323,17 @@ func TestDedupCache_Seed_PrefersConceptPrefixedVector(t *testing.T) {
 			t.Errorf("missing vector for %q in DedupCache", name)
 		}
 	}
+
+	// API-fallback vector for "uncached" must be persisted under "concept:uncached"
+	// so a second Seed makes 0 API calls.
+	stored, err := vecStore.Get("concept:uncached")
+	if err != nil || len(stored) == 0 {
+		t.Fatalf("expected persisted vector for concept:uncached, got len=%d err=%v", len(stored), err)
+	}
+	emb2 := &countingEmbedder{}
+	dc2 := NewDedupCache(emb2, vecStore, 0.85)
+	dc2.Seed([]string{"概念甲", "bare-concept", "uncached"})
+	if emb2.calls != 0 {
+		t.Errorf("second Seed embed calls = %d, want 0 (persisted vector reused)", emb2.calls)
+	}
 }

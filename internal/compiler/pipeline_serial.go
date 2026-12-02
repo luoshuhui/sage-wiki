@@ -6,6 +6,7 @@ import (
 	"os"
 	"sort"
 
+	"github.com/xoai/sage-wiki/internal/extract"
 	"github.com/xoai/sage-wiki/internal/log"
 	"github.com/xoai/sage-wiki/internal/manifest"
 )
@@ -144,7 +145,7 @@ func runTiersSerial(projectDir string, run *compileRun, cliToken string, wc work
 
 		if need0 {
 			run.progress.StartPhase("Tier 0: Index sources", 1)
-			indexed := indexRawSources(projectDir, single, run.memStore, run.itemStore, run.progress, run.exOpts...)
+			indexed := indexRawSources(projectDir, single, run.memStore, run.itemStore, run.progress, extract.WithContext(serialCtx, run.exOpts...)...)
 			run.progress.EndPhase()
 			errored0 := erroredSinceClaim(run.itemStore, single)
 			if errored0[target.SourcePath] || parentCtx.Err() != nil {

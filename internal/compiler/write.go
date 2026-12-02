@@ -77,9 +77,10 @@ type ArticleWriteOpts struct {
 	Ctx context.Context
 	// Temperature (SPEC-04 D2): the compile sampling temperature.
 	Temperature *float64
-	Config      *config.Config
-	Progress    *Progress
-	ModelErrors *ModelErrorGuard
+	Config           *config.Config
+	Progress         *Progress
+	ModelErrors      *ModelErrorGuard
+	OnArticleApplied func(conceptName string)
 }
 
 // writeApplyHookForTest is the fault-injection seam for the
@@ -104,7 +105,14 @@ func WriteArticles(opts ArticleWriteOpts, concepts []ExtractedConcept) []Article
 
 	results := make([]ArticleResult, len(concepts))
 	prepared := make([]*articlePayload, len(concepts))
+	ready := make([]bool, len(concepts))
+	var applyMu sync.Mutex
+	applyCond := sync.NewCond(&applyMu)
+	allLaunched := false
+	launched := 0
+
 	var wg sync.WaitGroup
+	var applyWG sync.WaitGroup
 	var done atomic.Int32
 	total := len(concepts)
 
@@ -121,6 +129,57 @@ func WriteArticles(opts ArticleWriteOpts, concepts []ExtractedConcept) []Article
 	// pre-existing concepts too (issue #106).
 	relatedIndex := buildRelatedConceptsIndex(opts.AllConcepts, maxRelatedConcepts)
 
+	// Ordered-head streaming applier (SPEC-04 D3 + immediate checkpointing):
+	// articles are persisted to disk/DB as soon as each prefix index becomes
+	// ready, strictly in input order, so SQLite rowid determinism is preserved
+	// while finished articles survive mid-pass failures or cancellations.
+	applyWG.Add(1)
+	go func() {
+		defer applyWG.Done()
+		next := 0
+		for {
+			applyMu.Lock()
+			for next < len(concepts) && !ready[next] && !(allLaunched && next >= launched) {
+				applyCond.Wait()
+			}
+			if next >= len(concepts) || (allLaunched && next >= launched) {
+				applyMu.Unlock()
+				return
+			}
+			payload := prepared[next]
+			applyMu.Unlock()
+
+			if payload == nil {
+				if opts.Progress != nil && results[next].ConceptName != "" && results[next].Error != nil {
+					opts.Progress.ItemError(results[next].ConceptName, results[next].Error)
+				}
+				next++
+				continue
+			}
+			if writeApplyHookForTest != nil {
+				writeApplyHookForTest(next)
+			}
+			if opts.Ctx != nil && opts.Ctx.Err() != nil {
+				log.Warn("write pass: cancel observed during apply — remaining articles deferred to next compile", "applied", next, "total", len(prepared))
+				return
+			}
+			applyArticlePayload(opts, payload, &results[next])
+			if results[next].Error != nil {
+				if opts.Progress != nil {
+					opts.Progress.ItemError(results[next].ConceptName, results[next].Error)
+				}
+			} else {
+				if opts.OnArticleApplied != nil {
+					opts.OnArticleApplied(results[next].ConceptName)
+				}
+				if opts.Progress != nil {
+					opts.Progress.ItemDone(results[next].ConceptName, results[next].ArticlePath)
+				}
+			}
+			next++
+		}
+	}()
+
 	// Use BackpressureController if available, otherwise fixed semaphore
 	var sem chan struct{}
 	if opts.Backpressure == nil {
@@ -133,6 +192,9 @@ func WriteArticles(opts ArticleWriteOpts, concepts []ExtractedConcept) []Article
 		if (opts.Ctx != nil && opts.Ctx.Err() != nil) || (opts.ModelErrors != nil && opts.ModelErrors.Tripped()) {
 			break
 		}
+		applyMu.Lock()
+		launched = i + 1
+		applyMu.Unlock()
 		wg.Add(1)
 
 		var release func()
@@ -151,15 +213,13 @@ func WriteArticles(opts ArticleWriteOpts, concepts []ExtractedConcept) []Article
 				opts.Progress.ItemStart(c.Name)
 			}
 			payload, result := prepareArticle(opts, c, aliasMap, relatedIndex[c.Name])
-			prepared[idx] = payload
-			results[idx] = result
 
 			n := int(done.Add(1))
 			if result.Error != nil {
 				if opts.Backpressure != nil && llm.IsRateLimitError(result.Error) {
 					delay := opts.Backpressure.OnRateLimit()
 					log.Warn("rate limited in write pass, backing off", "delay", delay, "new_limit", opts.Backpressure.CurrentLimit())
-					time.Sleep(delay)
+					sleepWithContext(opts.Ctx, delay)
 				}
 				if !errors.Is(result.Error, context.Canceled) && opts.ModelErrors != nil {
 					opts.ModelErrors.RecordError(result.Error)
@@ -174,27 +234,28 @@ func WriteArticles(opts ArticleWriteOpts, concepts []ExtractedConcept) []Article
 				}
 				log.Info("article prepared", "progress", fmt.Sprintf("%d/%d", n, total), "concept", c.Name)
 			}
+
+			applyMu.Lock()
+			prepared[idx] = payload
+			results[idx] = result
+			ready[idx] = true
+			applyCond.Broadcast()
+			applyMu.Unlock()
 		}(i, concept)
 	}
 
-	wg.Wait()
+	applyMu.Lock()
+	allLaunched = true
+	applyCond.Broadcast()
+	applyMu.Unlock()
 
-	// Apply phase: sequential, input order. A cancel observed here stops the
-	// loop — the run is incomplete, so the caller's final manifest/checkpoint
-	// save is skipped (P1-1: an incomplete run persists no new CLAIMS; rows
-	// already applied are content-identical on the next run's rewrite).
-	for i, payload := range prepared {
-		if payload == nil {
-			continue // prepare failed — results[i] already carries the error
+	wg.Wait()
+	applyWG.Wait()
+
+	for i := range results {
+		if results[i].Error == nil && results[i].ArticlePath == "" {
+			results[i] = ArticleResult{}
 		}
-		if writeApplyHookForTest != nil {
-			writeApplyHookForTest(i)
-		}
-		if opts.Ctx != nil && opts.Ctx.Err() != nil {
-			log.Warn("write pass: cancel observed during apply — remaining articles deferred to next compile", "applied", i, "total", len(prepared))
-			break
-		}
-		applyArticlePayload(opts, payload, &results[i])
 	}
 
 	return results
@@ -311,10 +372,10 @@ func prepareArticle(opts ArticleWriteOpts, concept ExtractedConcept, aliasMap ma
 	}
 
 	// Concept embedding (network call — concurrent phase)
-	if opts.Embedder != nil && (opts.ModelErrors == nil || !opts.ModelErrors.Tripped()) {
-		vec, err := opts.Embedder.Embed(articleContent)
+	if opts.Embedder != nil && (opts.Ctx == nil || opts.Ctx.Err() == nil) && (opts.ModelErrors == nil || !opts.ModelErrors.Tripped()) {
+		vec, err := embed.EmbedWithContext(opts.Ctx, opts.Embedder, articleContent)
 		if err != nil {
-			if opts.ModelErrors != nil && !isIgnoredAutoEmbedError(opts.Config, err) {
+			if !errors.Is(err, context.Canceled) && opts.ModelErrors != nil && !isIgnoredAutoEmbedError(opts.Config, err) {
 				opts.ModelErrors.RecordError(err)
 			}
 			log.Warn("embedding failed for article", "concept", concept.Name, "error", err)
@@ -336,11 +397,14 @@ func prepareArticle(opts ArticleWriteOpts, concept ExtractedConcept, aliasMap ma
 		if opts.Embedder != nil {
 			payload.chunkEmbeddings = make([][]float32, len(payload.chunks))
 			for i, c := range payload.chunks {
-				if opts.ModelErrors != nil && opts.ModelErrors.Tripped() {
+				if (opts.Ctx != nil && opts.Ctx.Err() != nil) || (opts.ModelErrors != nil && opts.ModelErrors.Tripped()) {
 					break
 				}
-				vec, err := opts.Embedder.Embed(c.Text)
+				vec, err := embed.EmbedWithContext(opts.Ctx, opts.Embedder, c.Text)
 				if err != nil {
+					if opts.Ctx != nil && opts.Ctx.Err() != nil {
+						break
+					}
 					if opts.ModelErrors != nil && !isIgnoredAutoEmbedError(opts.Config, err) {
 						opts.ModelErrors.RecordError(err)
 					}

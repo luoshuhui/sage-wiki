@@ -184,20 +184,36 @@ func CommunitiesPass(
 		return
 	}
 	guard := modelErrorGuardFromContext(ctx)
+	prog := progressFromContext(ctx)
+	var stale []store.Community
 	for _, c := range current {
 		if c.MemberCount < minMembers {
 			continue
 		}
+		hash := store.MemberHash(membersOf[c.ID])
+		if c.SummaryHash == hash && c.Model == model {
+			continue // cached, unchanged
+		}
+		stale = append(stale, c)
+	}
+	if prog != nil && len(stale) > 0 {
+		prog.StartPhase("Pass 4: Summarize communities", len(stale))
+		defer prog.EndPhase()
+	}
+	for _, c := range stale {
 		if err := ctx.Err(); err != nil || guard.Tripped() {
 			return
 		}
 		members := membersOf[c.ID]
 		hash := store.MemberHash(members)
-		if c.SummaryHash == hash && c.Model == model {
-			continue // cached, unchanged
+		if prog != nil {
+			prog.ItemStart(c.ID)
 		}
 		summary := summarizeCommunity(ctx, client, model, ccfg.MaxTokensOrDefault(), cfg.Compiler.CompileTemperature(), c, members, allRels)
 		if summary == "" {
+			if prog != nil && ctx.Err() == nil {
+				prog.ItemError(c.ID, fmt.Errorf("community summary empty"))
+			}
 			if guard.Tripped() {
 				return
 			}
@@ -205,6 +221,9 @@ func CommunitiesPass(
 		}
 		if err := cs.SetSummary(c.ID, summary, hash, model); err != nil {
 			log.Warn("communities: summary store failed", "id", c.ID, "error", err)
+			if prog != nil {
+				prog.ItemError(c.ID, err)
+			}
 			continue
 		}
 		keywords := extractKeywords(summary)
@@ -212,6 +231,9 @@ func CommunitiesPass(
 			log.Warn("communities: file write failed", "id", c.ID, "error", err)
 		}
 		indexCommunity(ctx, cfg, mem, vec, embedder, c, summary)
+		if prog != nil {
+			prog.ItemDone(c.ID, fmt.Sprintf("%d members", c.MemberCount))
+		}
 		if guard.Tripped() {
 			return
 		}

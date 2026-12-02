@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -184,5 +185,59 @@ func TestCompileStatusEndpoint_WorkerStoppedError(t *testing.T) {
 	}
 	if !body.WorkerStopped || !strings.Contains(body.WorkerError, "consecutive model errors") {
 		t.Fatalf("unexpected worker error payload: %+v", body)
+	}
+}
+
+func TestGracefulShutdown_WithActiveSSEClient(t *testing.T) {
+	srv := setupTestProject(t)
+	progress := compiler.NewProgress()
+	srv.progress = progress
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve(ctx, addr) }()
+
+	var resp *http.Response
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err = http.Get("http://" + addr + "/api/compile/progress")
+		if err == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err != nil {
+		cancel()
+		t.Fatalf("connect SSE: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Wait until the SSE handler is actively streaming.
+	subDeadline := time.Now().Add(2 * time.Second)
+	for progress.SubscriberCount() == 0 && time.Now().Before(subDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if progress.SubscriberCount() == 0 {
+		cancel()
+		t.Fatal("SSE client never subscribed")
+	}
+
+	// Cancel server ctx WITHOUT closing the client connection; Serve must
+	// close the SSE stream and return well under the 10s shutdown timeout.
+	cancel()
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve after cancel with active SSE: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve hung waiting for active SSE client to disconnect")
 	}
 }

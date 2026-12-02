@@ -617,3 +617,90 @@ func TestSummarizeChunksWithCache_ResumesFromFailedGroupAndResetsGuard(t *testin
 		t.Fatalf("group 1 summary should come from run 1 cache, got %q", sums[0])
 	}
 }
+
+func TestSynthesizeHierarchicalWithCache_BatchProgressAndResume(t *testing.T) {
+	restore := llm.SetBackoffDelayForTest(func(int) time.Duration { return time.Millisecond })
+	defer restore()
+
+	var calls int
+	failBatch2 := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 2 && failBatch2 {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":{"message":"synthetic synthesis batch 2 failure"}}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"message":{"content":"Synthesized summary #%d with grounded key claims and concepts."}}],"model":"gpt-4o-mini","usage":{"total_tokens":15}}`, calls)
+	}))
+	defer srv.Close()
+
+	client, err := llm.NewClient("openai-compatible", "sk-test", srv.URL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir := t.TempDir()
+	info := SourceInfo{Path: "raw/history.epub", Hash: "hist-hash"}
+	// 10 summaries => tier 1 has 2 batches (8 + 2), tier 2 has 1 batch (2).
+	inputs := make([]string, 10)
+	for i := range inputs {
+		inputs[i] = fmt.Sprintf("Section %d detailed summary text.", i+1)
+	}
+
+	prog := NewProgress()
+	ch, unsub := prog.Subscribe(32)
+	var items []string
+	done := make(chan struct{})
+	go func() {
+		for ev := range ch {
+			if ev.Type == "item" && ev.Status == "start" {
+				items = append(items, ev.Item)
+			}
+		}
+		close(done)
+	}()
+
+	// Run 1: tier 1 batch 1 succeeds and caches; batch 2 fails.
+	_, err = synthesizeHierarchicalWithCache(context.Background(), dir, "ctx-h", info, inputs, client, "gpt-4o-mini", 4000, 1000, 0, "", nil, prog)
+	if err == nil {
+		t.Fatal("expected run 1 synthesis to fail on batch 2")
+	}
+	if calls != 2 {
+		t.Fatalf("run 1 calls = %d, want 2", calls)
+	}
+
+	// Run 2: tier 1 batch 1 reused (0 call), tier 1 batch 2 + tier 2 batch 1 execute -> total 4 calls.
+	failBatch2 = false
+	final, err := synthesizeHierarchicalWithCache(context.Background(), dir, "ctx-h", info, inputs, client, "gpt-4o-mini", 4000, 1000, 0, "", nil, prog)
+	if err != nil {
+		t.Fatalf("run 2 synthesis failed: %v", err)
+	}
+	unsub()
+	<-done
+
+	if !strings.Contains(final, "Synthesized summary #4") {
+		t.Fatalf("unexpected final synthesis: %q", final)
+	}
+	if calls != 4 {
+		t.Fatalf("total calls after resume = %d, want 4 (batch 1 reused)", calls)
+	}
+	wantLabels := []string{
+		"history.epub (synthesizing tier 1: 1/2, 10 summaries)",
+		"history.epub (synthesizing tier 1: 2/2, 10 summaries)",
+		"history.epub (synthesizing tier 2: 1/1, 2 summaries)",
+	}
+	for _, want := range wantLabels {
+		found := false
+		for _, got := range items {
+			if got == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing progress label %q in %v", want, items)
+		}
+	}
+}

@@ -79,8 +79,10 @@ func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request
 			return nil, err
 		}
 
-		// Wait for rate limiter
-		c.limiter.wait()
+		// Wait for rate limiter (abort promptly on ctx cancel)
+		if err := c.limiter.waitCtx(ctx); err != nil {
+			return nil, err
+		}
 
 		req, err := buildReq()
 		if err != nil {

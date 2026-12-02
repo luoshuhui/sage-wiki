@@ -742,6 +742,11 @@ func ResolveEntitiesPass(
 	stats := resolveStats{blocks: len(blocks)}
 	proposed := map[string]bool{} // per-run: one proposal per alias
 	guard := modelErrorGuardFromContext(ctx)
+	prog := progressFromContext(ctx)
+	if prog != nil {
+		prog.StartPhase("Pass 4: Resolve entities", len(blocks))
+		defer prog.EndPhase()
+	}
 
 	for _, b := range blocks {
 		if ctx.Err() != nil || guard.Tripped() {
@@ -749,11 +754,17 @@ func ResolveEntitiesPass(
 				"blocks_done", stats.calls, "blocks", len(blocks))
 			break
 		}
+		if prog != nil {
+			prog.ItemStart(b.seed.ID)
+		}
 		clusters, err := arbitrateBlock(ctx, b, rcfg, model, client, &stats, pr, cfg.Compiler.CompileTemperature())
 		stats.calls++
 		if err != nil {
 			stats.failed++
 			log.Warn("resolve: arbitration failed", "seed", b.seed.ID, "error", err)
+			if prog != nil && ctx.Err() == nil {
+				prog.ItemError(b.seed.ID, err)
+			}
 			if ctx.Err() == nil && guard.RecordError(err) {
 				break
 			}
@@ -761,6 +772,9 @@ func ResolveEntitiesPass(
 		}
 		guard.RecordSuccess()
 		applyClusters(ont, clusters, rcfg, touchedSet, proposed, graph, rej, &stats, sink)
+		if prog != nil {
+			prog.ItemDone(b.seed.ID, fmt.Sprintf("%d clusters", len(clusters)))
+		}
 	}
 
 	log.Info("resolve complete",

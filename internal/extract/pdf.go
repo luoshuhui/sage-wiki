@@ -9,41 +9,81 @@ import (
 	"time"
 
 	"github.com/ledongthuc/pdf"
+	"github.com/xoai/sage-wiki/internal/config"
 	"github.com/xoai/sage-wiki/internal/log"
 )
 
-// extractPDF extracts text from a PDF file.
-// Tries pdftotext (poppler) first for better font/encoding support,
-// falls back to the pure Go library if pdftotext is not available.
+const defaultPDFToTextTimeout = 60 * time.Second
+
+// extractPDF extracts text from a PDF file using the built-in pdftotext backend.
 func extractPDF(path, sourceType string) (*SourceContent, error) {
-	// Try pdftotext first
-	if text := extractPDFPoppler(path); text != "" {
+	return extractPDFBuiltin(context.Background(), path, sourceType, config.PDFExtractorConfig{Type: "pdftotext"})
+}
+
+// extractPDFBuiltin tries pdftotext (poppler) first for better font/encoding support,
+// falling back to the pure Go library if pdftotext is unavailable or produces empty text.
+// Context cancellation is propagated immediately without falling back.
+func extractPDFBuiltin(ctx context.Context, path, sourceType string, spec config.PDFExtractorConfig) (*SourceContent, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	timeout := defaultPDFToTextTimeout
+	if spec.TimeoutSeconds > 0 {
+		timeout = time.Duration(spec.TimeoutSeconds) * time.Second
+	}
+
+	text, err := extractPDFPoppler(ctx, path, spec.Command, spec.Args, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if text != "" {
 		return &SourceContent{
-			Path: path,
-			Type: orDefaultType(sourceType, "paper"),
-			Text: text,
+			Path:          path,
+			Type:          orDefaultType(sourceType, "paper"),
+			Text:          text,
+			ExtractEngine: "pdftotext",
 		}, nil
 	}
 
-	// Fallback to Go library
-	return extractPDFGo(path, sourceType)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return extractPDFGoWithContext(ctx, path, sourceType)
 }
 
 // extractPDFPoppler uses pdftotext (poppler) for extraction.
-func extractPDFPoppler(path string) string {
-	pdftotext, err := exec.LookPath("pdftotext")
+// Returns a non-nil error only when the caller's context is cancelled.
+func extractPDFPoppler(ctx context.Context, path, command string, extraArgs []string, timeout time.Duration) (string, error) {
+	if command == "" {
+		command = "pdftotext"
+	}
+	pdftotext, err := exec.LookPath(command)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, pdftotext, path, "-").Output()
+
+	args := make([]string, 0, len(extraArgs)+3)
+	args = append(args, extraArgs...)
+	args = append(args, "--", path, "-")
+
+	cmd := exec.CommandContext(runCtx, pdftotext, args...)
+	configureCancelableCmd(cmd)
+	out, err := cmd.Output()
 	if err != nil {
-		return ""
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", nil
 	}
 
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out)), nil
 }
 
 // extractPDFGo uses the pure Go PDF library.
@@ -52,7 +92,11 @@ func extractPDFPoppler(path string) string {
 // "malformed PDF", "unexpected keyword", EOF — so message-matching is
 // fragile). All panics are recovered AND logged at Warn (nothing is
 // silent; a bug in our own code remains visible in logs).
-func extractPDFGo(path, sourceType string) (_ *SourceContent, err error) {
+func extractPDFGo(path, sourceType string) (*SourceContent, error) {
+	return extractPDFGoWithContext(context.Background(), path, sourceType)
+}
+
+func extractPDFGoWithContext(ctx context.Context, path, sourceType string) (_ *SourceContent, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Warn("extract pdf: recovered library panic", "path", path, "panic", r)
@@ -81,6 +125,9 @@ func extractPDFGo(path, sourceType string) (_ *SourceContent, err error) {
 	numPages := r.NumPage()
 
 	for i := 1; i <= numPages; i++ {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		page := r.Page(i)
 		if page.V.IsNull() {
 			continue
@@ -100,8 +147,9 @@ func extractPDFGo(path, sourceType string) (_ *SourceContent, err error) {
 	}
 
 	return &SourceContent{
-		Path: path,
-		Type: orDefaultType(sourceType, "paper"),
-		Text: extracted,
+		Path:          path,
+		Type:          orDefaultType(sourceType, "paper"),
+		Text:          extracted,
+		ExtractEngine: "pdf-go",
 	}, nil
 }

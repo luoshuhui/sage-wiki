@@ -492,3 +492,130 @@ func pinCorpusMtimes(t *testing.T, dir string) {
 		}
 	}
 }
+
+// TestDeferredWrite_StreamingApplyAndResume verifies that Pass 3 persists each
+// finished article immediately in input order, reports live ItemDone progress,
+// records written concepts in the stage checkpoint, and skips already-written
+// concepts on resume without re-calling the LLM.
+func TestDeferredWrite_StreamingApplyAndResume(t *testing.T) {
+	dir := t.TempDir()
+	stub := &deferredStub{
+		writeDelays:   map[string]time.Duration{"concept-ccc": 120 * time.Millisecond},
+		requests:      &syncCounter{mu: make(chan struct{}, 1)},
+		embeds:        &syncCounter{mu: make(chan struct{}, 1)},
+		writeLog:      &stringLog{},
+		summarizeLog:  &stringLog{},
+		extractInputs: &stringLog{},
+	}
+	srv := httptest.NewServer(stub.handler())
+	defer srv.Close()
+
+	wiki.InitGreenfield(dir, "stream-resume", "gpt-4o-mini")
+	cfg := fmt.Sprintf(`
+version: 1
+project: stream-resume
+sources:
+  - path: raw
+    type: auto
+    watch: false
+output: wiki
+api:
+  provider: openai
+  api_key: sk-test
+  base_url: %s
+models:
+  summarize: gpt-4o-mini
+compiler:
+  max_parallel: 3
+  auto_commit: false
+  summary_max_tokens: 500
+  default_tier: 3
+`, srv.URL)
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(cfg), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "raw", "doc1.md"), []byte("# Single Doc\n\nContent for Pass 3 streaming apply and resume test."), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pinCorpusMtimes(t, dir)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	prog := NewProgress()
+	evCh, unsub := prog.Subscribe(64)
+	defer unsub()
+
+	var sawStreamedFile, sawStreamedCheckpoint bool
+	writeApplyHookForTest = func(idx int) {
+		if idx == 1 {
+			if st, err := os.Stat(filepath.Join(dir, "wiki", "concepts", "concept-aaa.md")); err == nil && st.Size() > 0 {
+				sawStreamedFile = true
+			}
+			if rec, ok := loadStageConceptsRecord(dir, "raw/doc1.md", ""); ok && len(rec.WrittenConcepts) == 1 && rec.WrittenConcepts[0] == "concept-aaa" {
+				sawStreamedCheckpoint = true
+			}
+			cancel()
+		}
+	}
+	defer func() { writeApplyHookForTest = nil }()
+
+	_, _ = Compile(dir, CompileOpts{Ctx: ctx, Progress: prog})
+	writeApplyHookForTest = nil
+
+	if !sawStreamedFile {
+		t.Fatal("expected concept-aaa.md to be persisted before concept-bbb apply hook ran")
+	}
+	if !sawStreamedCheckpoint {
+		t.Fatal("expected stage-concepts checkpoint to record concept-aaa before concept-bbb apply hook ran")
+	}
+
+	var liveDoneAAA bool
+drain:
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "item" && ev.Status == "done" && ev.Phase == "Pass 3: Write articles" && ev.Item == "concept-aaa" {
+				liveDoneAAA = true
+			}
+		default:
+			break drain
+		}
+	}
+	if !liveDoneAAA {
+		t.Fatal("expected live Pass 3 ItemDone event for concept-aaa before cancel")
+	}
+
+	// Resume: concept-aaa must be skipped without re-invoking the write LLM.
+	// Pass 1 (summary) and Pass 2 (concepts) are also resumed from checkpoints,
+	// so the resume run should make exactly 2 LLM requests (concept-bbb, concept-ccc).
+	stub.writeLog.clear()
+	stub.requests = &syncCounter{mu: make(chan struct{}, 1)}
+	stub.mu.Lock()
+	stub.writeDelays = nil
+	stub.mu.Unlock()
+
+	res, err := Compile(dir, CompileOpts{})
+	if err != nil {
+		t.Fatalf("resume Compile: %v", err)
+	}
+	if res.ArticlesWritten != 2 {
+		t.Fatalf("resume ArticlesWritten = %d, want 2 (concept-aaa skipped)", res.ArticlesWritten)
+	}
+	if got := stub.requests.get(); got != 2 {
+		t.Fatalf("resume LLM requests = %d, want 2 (only concept-bbb and concept-ccc)", got)
+	}
+	for _, name := range []string{"concept-aaa", "concept-bbb", "concept-ccc"} {
+		if _, err := os.Stat(filepath.Join(dir, "wiki", "concepts", name+".md")); err != nil {
+			t.Fatalf("missing article %s after resume: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(stageConceptsPath(dir, "raw/doc1.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected stage-concepts checkpoint removed after completion, err=%v", err)
+	}
+	gotOrder := entityRowidOrder(t, dir)
+	wantOrder := []string{"concept-aaa", "concept-bbb", "concept-ccc"}
+	if strings.Join(gotOrder, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("entity rowid order after resume = %v, want %v", gotOrder, wantOrder)
+	}
+}

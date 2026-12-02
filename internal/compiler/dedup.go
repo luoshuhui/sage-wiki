@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"unicode"
@@ -30,6 +32,8 @@ type DedupCache struct {
 	threshold float64           // cosine similarity threshold (default 0.85)
 	cfg       *config.Config
 	guard     *ModelErrorGuard
+	progress  *Progress
+	ctx       context.Context
 
 	mu    sync.RWMutex // protects cache
 	cache map[string][]float32
@@ -42,6 +46,22 @@ func (dc *DedupCache) SetModelErrorGuard(cfg *config.Config, guard *ModelErrorGu
 	}
 	dc.cfg = cfg
 	dc.guard = guard
+}
+
+// SetProgress attaches a progress reporter for API-fallback seed calls.
+func (dc *DedupCache) SetProgress(p *Progress) {
+	if dc == nil {
+		return
+	}
+	dc.progress = p
+}
+
+// SetContext attaches a cancellation context for embedding API calls.
+func (dc *DedupCache) SetContext(ctx context.Context) {
+	if dc == nil {
+		return
+	}
+	dc.ctx = ctx
 }
 
 // NewDedupCache creates a dedup cache with the given embedder and threshold.
@@ -77,11 +97,13 @@ func (dc *DedupCache) Seed(names []string) {
 	loaded, embedded, failed := 0, 0, 0
 	cacheReadFailures := 0
 	cacheWarned := false
+	cacheWriteWarned := false
 
 	dc.mu.Lock()
-	for _, name := range names {
+	for idx, name := range names {
 		// Try vector store first (no API call needed). Concept vectors are
 		// stored under "concept:"+name; fall back to bare name for legacy keys.
+		storeReadErr := false
 		if dc.vecStore != nil {
 			vec, err := dc.vecStore.Get("concept:" + name)
 			if err == nil && vec == nil {
@@ -93,6 +115,7 @@ func (dc *DedupCache) Seed(names []string) {
 				continue
 			}
 			if err != nil {
+				storeReadErr = true
 				// REL-04: a real DB error is not a cache miss. Count it and
 				// fall through to embed (embedding still produces the correct
 				// vector) — degrade, never silently swallow. Log the FIRST
@@ -109,11 +132,14 @@ func (dc *DedupCache) Seed(names []string) {
 		}
 
 		// Fall back to embedding API
-		if dc.guard != nil && dc.guard.Tripped() {
+		if (dc.ctx != nil && dc.ctx.Err() != nil) || (dc.guard != nil && dc.guard.Tripped()) {
 			break
 		}
-		vec, err := dc.embedder.Embed(name)
+		vec, err := embed.EmbedWithContext(dc.ctx, dc.embedder, name)
 		if err != nil {
+			if dc.ctx != nil && dc.ctx.Err() != nil {
+				break
+			}
 			if dc.guard != nil && !isIgnoredAutoEmbedError(dc.cfg, err) {
 				dc.guard.RecordError(err)
 			}
@@ -125,6 +151,23 @@ func (dc *DedupCache) Seed(names []string) {
 		}
 		dc.cache[name] = vec
 		embedded++
+
+		// Persist API-fallback concept vector back to vecStore so subsequent
+		// compiles / resumes reuse it without repeating API calls.
+		if dc.vecStore != nil && !storeReadErr {
+			if uerr := dc.vecStore.Upsert("concept:"+name, vec); uerr != nil && !cacheWriteWarned {
+				cacheWriteWarned = true
+				log.Warn("dedup cache: persist concept vector failed", "concept", name, "error", uerr)
+			}
+		}
+		if embedded == 1 || embedded%10 == 0 {
+			if dc.progress != nil {
+				dc.progress.ItemStart(fmt.Sprintf("dedup seed (%d/%d checked, %d embedded)", idx+1, len(names), embedded))
+			}
+			if embedded%20 == 0 {
+				log.Info("dedup cache seed progress", "checked", idx+1, "total", len(names), "from_store", loaded, "embedded", embedded)
+			}
+		}
 	}
 	cacheSize := len(dc.cache)
 	dc.mu.Unlock()
@@ -152,15 +195,17 @@ func (dc *DedupCache) CheckDuplicate(name string) (match string, score float64, 
 	cacheEmpty := len(dc.cache) == 0
 	dc.mu.RUnlock()
 
-	if dc.embedder == nil || cacheEmpty || (dc.guard != nil && dc.guard.Tripped()) {
+	if dc.embedder == nil || cacheEmpty || (dc.ctx != nil && dc.ctx.Err() != nil) || (dc.guard != nil && dc.guard.Tripped()) {
 		return "", 0, nil
 	}
 
 	var err error
-	vec, err = dc.embedder.Embed(name)
+	vec, err = embed.EmbedWithContext(dc.ctx, dc.embedder, name)
 	if err != nil {
-		if dc.guard != nil && !isIgnoredAutoEmbedError(dc.cfg, err) {
-			dc.guard.RecordError(err)
+		if dc.ctx == nil || dc.ctx.Err() == nil {
+			if dc.guard != nil && !isIgnoredAutoEmbedError(dc.cfg, err) {
+				dc.guard.RecordError(err)
+			}
 		}
 		return "", 0, nil
 	}
@@ -296,7 +341,7 @@ func (dc *DedupCache) Add(name string) {
 	if atCap || exists {
 		return
 	}
-	vec, err := dc.embedder.Embed(name)
+	vec, err := embed.EmbedWithContext(dc.ctx, dc.embedder, name)
 	if err != nil {
 		return
 	}

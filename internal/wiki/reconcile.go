@@ -30,6 +30,10 @@ type ReconcileResult struct {
 	VectorsDeferred int // re-indexed without vectors because the embedder was offline
 }
 
+// ReconcileProgressFunc receives progress updates during startup reconcile
+// whenever an output is being re-indexed or healed.
+type ReconcileProgressFunc func(checked, total, reindexed, dropped int, current string)
+
 // ReconcileBackend is the primary, backend-neutral entry (P3-7): it heals
 // file <-> DB drift at startup (REL-03 / D5) on whichever backend the vault
 // is configured with — the P2-1 skip-list's sqlite-forced reconcile is gone.
@@ -46,6 +50,12 @@ type ReconcileResult struct {
 // out of FTS and is simply re-detected next run. With no embedder (offline
 // launch) it reconciles FTS/chunks/ontology and defers vectors.
 func ReconcileBackend(ctx context.Context, projectDir string, cfg *config.Config, b store.Backend, embedder embed.Embedder) (*ReconcileResult, error) {
+	return ReconcileBackendWithProgress(ctx, projectDir, cfg, b, embedder, nil)
+}
+
+// ReconcileBackendWithProgress behaves like ReconcileBackend and invokes
+// onProgress whenever an output file is re-indexed.
+func ReconcileBackendWithProgress(ctx context.Context, projectDir string, cfg *config.Config, b store.Backend, embedder embed.Embedder, onProgress ReconcileProgressFunc) (*ReconcileResult, error) {
 	// The interface permits nil accessors (cli_queue_test's fake exercises
 	// exactly that); a nil Trust/OutputIndex would panic mid-run instead of
 	// erroring. Both real backends return non-nil; the check is the boundary
@@ -67,6 +77,7 @@ func ReconcileBackend(ctx context.Context, projectDir string, cfg *config.Config
 		ont:          b.Ontology(),
 		oi:           b.OutputIndex(),
 		embedder:     embedder,
+		onProgress:   onProgress,
 		res:          &ReconcileResult{},
 	}
 	return rc.run(ctx)
@@ -114,6 +125,7 @@ type reconciler struct {
 	ont          store.OntologyStore
 	oi           store.OutputIndexStore
 	embedder     embed.Embedder
+	onProgress   ReconcileProgressFunc
 	res          *ReconcileResult
 }
 
@@ -134,11 +146,21 @@ func (rc *reconciler) run(ctx context.Context) (*ReconcileResult, error) {
 	mf.SetNow(config.NowUTC)
 
 	expected := rc.expectedOutputs(mf)
-	seen := make(map[string]bool, len(expected))
-	for _, eo := range expected {
+	total := len(expected)
+	if total > 0 {
+		log.Info("reconcile start", "outputs", total)
+	}
+	seen := make(map[string]bool, total)
+	for i, eo := range expected {
+		if ctx.Err() != nil {
+			return rc.res, ctx.Err()
+		}
 		seen[eo.path] = true
-		if err := rc.reconcileOne(ctx, eo); err != nil {
+		if err := rc.reconcileOne(ctx, eo, i+1, total); err != nil {
 			log.Warn("reconcile: heal failed", "output", eo.path, "error", err)
+		}
+		if (i+1)%200 == 0 && i+1 < total && (rc.res.Reindexed > 0 || rc.res.Dropped > 0) {
+			log.Info("reconcile progress", "checked", i+1, "total", total, "reindexed", rc.res.Reindexed, "dropped", rc.res.Dropped)
 		}
 	}
 
@@ -194,7 +216,7 @@ func (rc *reconciler) expectedOutputs(mf *manifest.Manifest) []expectedOutput {
 	return out
 }
 
-func (rc *reconciler) reconcileOne(ctx context.Context, eo expectedOutput) error {
+func (rc *reconciler) reconcileOne(ctx context.Context, eo expectedOutput, idx, total int) error {
 	data, readErr := os.ReadFile(filepath.Join(rc.projectDir, eo.path))
 
 	if readErr != nil {
@@ -231,11 +253,11 @@ func (rc *reconciler) reconcileOne(ctx context.Context, eo expectedOutput) error
 	ftsEntry, _ := rc.mem.Get(eo.ftsID)
 	switch {
 	case ftsEntry == nil:
-		return rc.lockedReindex(ctx, eo, data, hash) // present on disk, not indexed
+		return rc.lockedReindex(ctx, eo, data, hash, idx, total) // present on disk, not indexed
 	case ftsEntry.Content != rc.indexText(eo, data):
-		return rc.lockedReindex(ctx, eo, data, hash) // content changed, index stale
+		return rc.lockedReindex(ctx, eo, data, hash, idx, total) // content changed, index stale
 	case !rc.vectorsOK(eo):
-		return rc.lockedReindex(ctx, eo, data, hash) // indexed & current, vectors missing → fill
+		return rc.lockedReindex(ctx, eo, data, hash, idx, total) // indexed & current, vectors missing → fill
 	default:
 		// Consistent: the DB reflects the file. Mark the content processed by
 		// recording its hash — but only when ONLINE, so an offline pass leaves it
@@ -272,17 +294,30 @@ func (rc *reconciler) indexText(eo expectedOutput, data []byte) string {
 
 // lockedReindex computes embeddings OUTSIDE the manifest lock (network calls must
 // not block other writers), then applies the store writes under the lock.
-func (rc *reconciler) lockedReindex(ctx context.Context, eo expectedOutput, data []byte, hash string) error {
+func (rc *reconciler) lockedReindex(ctx context.Context, eo expectedOutput, data []byte, hash string, idx, total int) error {
 	indexText := rc.indexText(eo, data)
 	chunks := extract.ChunkText(indexText, rc.chunkSize, rc.chunkOverlap)
+
+	log.Info("reconcile: reindexing output",
+		"progress", fmt.Sprintf("%d/%d", idx, total),
+		"output", eo.path,
+		"chunks", len(chunks))
+	if rc.onProgress != nil {
+		rc.onProgress(idx, total, rc.res.Reindexed, rc.res.Dropped, eo.path)
+	}
 
 	deferVec := rc.embedder == nil
 	var embs [][]float32
 	if !deferVec {
 		embs = make([][]float32, len(chunks))
 		for i, c := range chunks {
-			if v, err := rc.embedder.Embed(c.Text); err == nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if v, err := embed.EmbedWithContext(ctx, rc.embedder, c.Text); err == nil {
 				embs[i] = v
+			} else if ctx.Err() != nil {
+				return ctx.Err()
 			}
 		}
 	}

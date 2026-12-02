@@ -525,6 +525,7 @@ func Compile(projectDir string, opts CompileOpts) (result *CompileResult, err er
 		if _, stillKnown := run.mf.Sources[removedPath]; !stillKnown {
 			removeStageConcepts(projectDir, removedPath)
 			removeStageSummaries(projectDir, removedPath)
+			removeStageEmbeds(projectDir, removedPath)
 			deletable = append(deletable, removedPath)
 			continue
 		}
@@ -970,6 +971,7 @@ func setupStores(projectDir string, run *compileRun) error {
 	run.db = db
 
 	run.embedder = embed.NewFromConfig(cfg)
+	run.exOpts = buildExtractOpts(projectDir, cfg, run.opts.Ctx, false)
 
 	merged := ontology.MergedRelations(cfg.Ontology.Relations)
 	mergedTypes := ontology.MergedEntityTypes(cfg.Ontology.EntityTypes)
@@ -984,7 +986,7 @@ func setupStores(projectDir string, run *compileRun) error {
 	// Backfill chunk index if needed (after migration, before first compile)
 	if run.chunkStore.NeedsBackfill(run.memStore) {
 		log.Info("chunk index empty with existing articles — running backfill")
-		if _, err := BackfillChunks(projectDir, cfg.Output, cfg.Search.ChunkSizeOrDefault(), cfg.Search.ChunkOverlapOrDefault(), run.chunkStore, run.vecStore, run.embedder, db); err != nil {
+		if _, err := BackfillChunksWithContext(run.opts.Ctx, projectDir, cfg.Output, cfg.Search.ChunkSizeOrDefault(), cfg.Search.ChunkOverlapOrDefault(), run.chunkStore, run.vecStore, run.embedder, db, nil, run.exOpts...); err != nil {
 			log.Warn("chunk backfill failed", "error", err)
 		}
 	}
@@ -1077,23 +1079,8 @@ func runTiers(projectDir string, run *compileRun) {
 	allSources := append(run.diff.Added, run.diff.Modified...)
 	upsertDiffItems(run, projectDir, allSources)
 
-	// Load external parsers if enabled and trusted
-	if cfg.Parsers.External {
-		if !cfg.Parsers.TrustExternal {
-			fmt.Fprintln(os.Stderr, "Warning: parsers.external is true but parsers.trust_external is false.")
-			fmt.Fprintln(os.Stderr, "External parsers execute arbitrary code WITHOUT a sandbox on most systems.")
-			fmt.Fprintln(os.Stderr, "Set parsers.trust_external: true in config.yaml to acknowledge this risk.")
-		} else {
-			exReg, err := extract.LoadExternalParsers(projectDir)
-			if err != nil {
-				log.Warn("loading external parsers", "error", err)
-			} else if exReg.HasParsers() {
-				exReg.Trusted = true
-				fmt.Fprintln(os.Stderr, "External parsers enabled (trusted mode). Running parser code from this project.")
-				run.exOpts = []extract.ExtractOpts{{ExternalParsers: exReg, ParsersEnabled: true}}
-			}
-		}
-	}
+	// Build extraction options (per-source pdf_extractor routing, cache, external parsers)
+	run.exOpts = buildExtractOpts(projectDir, cfg, run.opts.Ctx, true)
 
 	// Every compile run drains documents serially one-by-one (Tier 0 -> Tier 1 -> Tier 3)
 	// with per-stage persistence and consecutive model-error protection.
@@ -1126,6 +1113,43 @@ func runTiers(projectDir string, run *compileRun) {
 			}
 		}
 	}
+}
+
+// BuildExtractOpts builds ExtractOpts for CLI callers (such as reindex) so
+// source extraction uses per-source pdf_extractor routing, .sage/extract-cache/,
+// cancellation, and trusted external parsers consistently with compile.
+func BuildExtractOpts(projectDir string, cfg *config.Config, ctx context.Context) []extract.ExtractOpts {
+	return buildExtractOpts(projectDir, cfg, ctx, false)
+}
+
+func buildExtractOpts(projectDir string, cfg *config.Config, ctx context.Context, warnUntrusted bool) []extract.ExtractOpts {
+	opt := extract.ExtractOpts{
+		ProjectDir: projectDir,
+		Config:     cfg,
+		Ctx:        ctx,
+	}
+	if cfg != nil && cfg.Parsers.External {
+		if !cfg.Parsers.TrustExternal {
+			if warnUntrusted {
+				fmt.Fprintln(os.Stderr, "Warning: parsers.external is true but parsers.trust_external is false.")
+				fmt.Fprintln(os.Stderr, "External parsers execute arbitrary code WITHOUT a sandbox on most systems.")
+				fmt.Fprintln(os.Stderr, "Set parsers.trust_external: true in config.yaml to acknowledge this risk.")
+			}
+		} else {
+			exReg, err := extract.LoadExternalParsers(projectDir)
+			if err != nil {
+				log.Warn("loading external parsers", "error", err)
+			} else if exReg.HasParsers() {
+				exReg.Trusted = true
+				if warnUntrusted {
+					fmt.Fprintln(os.Stderr, "External parsers enabled (trusted mode). Running parser code from this project.")
+				}
+				opt.ExternalParsers = exReg
+				opt.ParsersEnabled = true
+			}
+		}
+	}
+	return []extract.ExtractOpts{opt}
 }
 
 // upsertDiffItems registers added/modified diff sources in compile_items
@@ -1181,15 +1205,8 @@ func submitBatch(
 		maxTokens = 2000
 	}
 
-	// Load external parsers for batch extraction
-	var batchExOpts []extract.ExtractOpts
-	if cfg.Parsers.External && cfg.Parsers.TrustExternal {
-		exReg, err := extract.LoadExternalParsers(projectDir)
-		if err == nil && exReg.HasParsers() {
-			exReg.Trusted = true
-			batchExOpts = []extract.ExtractOpts{{ExternalParsers: exReg, ParsersEnabled: true}}
-		}
-	}
+	// Build extraction options (per-source pdf_extractor routing, cache, external parsers)
+	batchExOpts := buildExtractOpts(projectDir, cfg, context.Background(), false)
 
 	// Build batch requests — extract content and render prompts.
 	// pathByID maps each wire-level custom_id (a hash of the path) back to

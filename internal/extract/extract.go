@@ -1,12 +1,15 @@
 package extract
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/xoai/sage-wiki/internal/config"
 )
 
 // SourceContent holds extracted text from a source file.
@@ -31,7 +34,21 @@ type Chunk struct {
 // ExtractOpts provides optional configuration for extraction.
 type ExtractOpts struct {
 	ExternalParsers *ExternalRegistry
-	ParsersEnabled  bool // must be true AND ExternalParsers non-nil to use external parsers
+	ParsersEnabled  bool            // must be true AND ExternalParsers non-nil to use external parsers
+	ProjectDir      string          // project root for source routing and .sage/extract-cache/
+	Config          *config.Config  // optional config for per-source pdf_extractor routing
+	Ctx             context.Context // optional cancellation context for PDF extractors
+}
+
+// WithContext returns a copy of opts with Ctx attached so callers can
+// propagate cancellation without mutating shared ExtractOpts slices.
+func WithContext(ctx context.Context, opts ...ExtractOpts) []ExtractOpts {
+	var o ExtractOpts
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	o.Ctx = ctx
+	return []ExtractOpts{o}
 }
 
 // orDefaultType resolves the effective source type: the caller-configured
@@ -47,15 +64,19 @@ func orDefaultType(sourceType, formatDefault string) string {
 }
 
 // Extract reads and extracts text from a source file.
-// Optional ExtractOpts can provide external parser support.
+// Optional ExtractOpts can provide external parser support and PDF extractor routing.
 func Extract(path string, sourceType string, opts ...ExtractOpts) (*SourceContent, error) {
 	ext := strings.ToLower(filepath.Ext(path))
+	var opt ExtractOpts
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
 
 	switch {
 	case ext == ".md":
 		return extractMarkdown(path, sourceType)
 	case ext == ".pdf":
-		return extractPDF(path, sourceType)
+		return extractPDFWithOpts(path, sourceType, opt)
 	case ext == ".docx":
 		return extractDocx(path, sourceType)
 	case ext == ".xlsx":
@@ -76,8 +97,8 @@ func Extract(path string, sourceType string, opts ...ExtractOpts) (*SourceConten
 		return extractCode(path)
 	default:
 		// try external parsers before plain text fallback
-		if len(opts) > 0 && opts[0].ParsersEnabled && opts[0].ExternalParsers != nil && opts[0].ExternalParsers.Supports(ext) {
-			return extractExternal(path, sourceType, ext, opts[0].ExternalParsers)
+		if opt.ParsersEnabled && opt.ExternalParsers != nil && opt.ExternalParsers.Supports(ext) {
+			return extractExternal(path, sourceType, ext, opt.ExternalParsers)
 		}
 		return extractPlainText(path, sourceType)
 	}

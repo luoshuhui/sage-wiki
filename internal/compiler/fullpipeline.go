@@ -175,17 +175,8 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		maxTokens = 2000
 	}
 
-	// Load external parsers for summarization
-	var sumExOpts []extract.ExtractOpts
-	if cfg.Parsers.External && cfg.Parsers.TrustExternal {
-		exReg, err := extract.LoadExternalParsers(opts.ProjectDir)
-		if err != nil {
-			log.Warn("loading external parsers for summarize", "error", err)
-		} else if exReg.HasParsers() {
-			exReg.Trusted = true
-			sumExOpts = []extract.ExtractOpts{{ExternalParsers: exReg, ParsersEnabled: true}}
-		}
-	}
+	// Build extraction options (per-source pdf_extractor routing, cache, external parsers)
+	sumExOpts := buildExtractOpts(opts.ProjectDir, cfg, opts.Ctx, false)
 
 	summaryNaming := cfg.Compiler.SummaryNamingOrDefault()
 	sourceRoots := sourceRootPaths(cfg.Sources)
@@ -293,10 +284,10 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		sourcedate.RecordForSource(opts.MemStore, opts.ProjectDir, sr.SourcePath, mf.Sources[sr.SourcePath].AddedAt)
 
 		// Generate embedding
-		if opts.Embedder != nil && (opts.ModelErrors == nil || !opts.ModelErrors.Tripped()) {
-			vec, err := opts.Embedder.Embed(sr.Summary)
+		if opts.Embedder != nil && (opts.Ctx == nil || opts.Ctx.Err() == nil) && (opts.ModelErrors == nil || !opts.ModelErrors.Tripped()) {
+			vec, err := embed.EmbedWithContext(opts.Ctx, opts.Embedder, sr.Summary)
 			if err != nil {
-				if opts.ModelErrors != nil && !isIgnoredAutoEmbedError(cfg, err) {
+				if !errors.Is(err, context.Canceled) && opts.ModelErrors != nil && !isIgnoredAutoEmbedError(cfg, err) {
 					opts.ModelErrors.RecordError(err)
 				}
 				log.Warn("embedding failed", "source", sr.SourcePath, "error", err)
@@ -416,6 +407,8 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		if opts.Embedder != nil && cfg.Compiler.DedupStrategy != "llm" {
 			dc := NewDedupCache(opts.Embedder, opts.VecStore, cfg.Compiler.DedupThreshold)
 			dc.SetModelErrorGuard(cfg, opts.ModelErrors)
+			dc.SetProgress(progress)
+			dc.SetContext(opts.Ctx)
 
 			// Seed with existing concepts (SPEC-04 D1: sorted — seed order must
 			// not depend on map iteration)
@@ -532,7 +525,7 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 	// zero-concept early return below — otherwise triples would silently never
 	// persist on an incremental compile where every concept dedup-merged, which
 	// is the ordinary case. Never fails the compile; see ExtractTriplesPass.
-	passCtx := WithModelErrorGuard(opts.Ctx, opts.ModelErrors)
+	passCtx := WithProgressContext(WithModelErrorGuard(opts.Ctx, opts.ModelErrors), progress)
 	touched, supersessions, tripleTimeouts := ExtractTriplesPass(passCtx, writeOntStore, successfulSummaries, concepts, cfg, client, false, opts.ProjectDir, mf, opts.TrustStore, opts.Prompts, opts.Budgets, opts.Sink)
 	// SPEC-08 AC11: a per-doc budget expiry in the triples leg is a typed
 	// timeout — emit the event pair (compile_doc_finished{Skipped:true} +
@@ -598,6 +591,15 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 	}
 	relPatterns := ontology.RelationPatterns(merged)
 	progress.StartPhase("Pass 3: Write articles", len(concepts))
+
+	toWrite := concepts
+	var onArticleApplied func(string)
+	if opts.StageCheckpoint && len(sources) == 1 && !opts.Force {
+		var skipped []string
+		toWrite, skipped, onArticleApplied = prepareStageWrittenResume(opts.ProjectDir, cfg.Output, sources[0].Path, sources[0].Hash, concepts, progress)
+		touched = append(touched, skipped...)
+	}
+
 	writeOpts := ArticleWriteOpts{
 		Temperature:            cfg.Compiler.CompileTemperature(),
 		Prompts:                opts.Prompts,
@@ -628,8 +630,9 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		Config:                 cfg,
 		Progress:               progress,
 		ModelErrors:            opts.ModelErrors,
+		OnArticleApplied:       onArticleApplied,
 	}
-	articles := WriteArticles(writeOpts, concepts)
+	articles := WriteArticles(writeOpts, toWrite)
 
 	// Pass 3's contribution to the resolution set. concept.Name IS the entity id
 	// WriteArticles wrote (write.go). ar.Error == nil does not strictly prove the
@@ -658,10 +661,8 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 		}
 		if ar.Error != nil {
 			result.Errors++
-			progress.ItemError(ar.ConceptName, ar.Error)
 		} else {
 			result.ArticlesWritten++
-			progress.ItemDone(ar.ConceptName, ar.ArticlePath)
 
 			// Per-article quality scoring
 			if opts.ItemStore != nil {
@@ -676,13 +677,15 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 					continue
 				}
 
-				// Read source content for coverage scoring
+				// Read source content for coverage scoring (uses extract.Extract so
+				// PDF/DOCX/EPUB sources score against clean extracted text and reuse
+				// .sage/extract-cache/ instead of raw binary bytes).
 				var sourceText string
 				if concept, ok := mf.Concepts[ar.ConceptName]; ok {
 					for _, srcPath := range concept.Sources {
-						data, err := os.ReadFile(resolveSourcePath(opts.ProjectDir, srcPath))
-						if err == nil {
-							sourceText += string(data) + "\n"
+						absSrc := resolveSourcePath(opts.ProjectDir, srcPath)
+						if sc, err := extract.Extract(absSrc, "", sumExOpts...); err == nil && sc != nil {
+							sourceText += sc.Text + "\n"
 						}
 					}
 				}
@@ -771,8 +774,9 @@ func runFullPipeline(sources []SourceInfo, opts FullPipelineOpts) *FullPipelineR
 }
 
 type stageConceptsRecord struct {
-	SourceHash string             `json:"source_hash"`
-	Concepts   []ExtractedConcept `json:"concepts"`
+	SourceHash      string             `json:"source_hash"`
+	Concepts        []ExtractedConcept `json:"concepts"`
+	WrittenConcepts []string           `json:"written_concepts,omitempty"`
 }
 
 func stageConceptsPath(projectDir, sourcePath string) string {
@@ -790,30 +794,45 @@ func sourceHashForPath(sources []SourceInfo, sourcePath string) string {
 }
 
 func saveStageConcepts(projectDir, sourcePath, sourceHash string, concepts []ExtractedConcept) error {
+	return saveStageConceptsRecord(projectDir, sourcePath, stageConceptsRecord{
+		SourceHash: sourceHash,
+		Concepts:   concepts,
+	})
+}
+
+func saveStageConceptsRecord(projectDir, sourcePath string, rec stageConceptsRecord) error {
 	p := stageConceptsPath(projectDir, sourcePath)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	data, err := json.Marshal(stageConceptsRecord{SourceHash: sourceHash, Concepts: concepts})
+	data, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 	return fsutil.WriteFileAtomic(p, data, 0o644)
 }
 
-func loadStageConcepts(projectDir, sourcePath, sourceHash string) ([]ExtractedConcept, bool) {
+func loadStageConceptsRecord(projectDir, sourcePath, sourceHash string) (stageConceptsRecord, bool) {
 	data, err := os.ReadFile(stageConceptsPath(projectDir, sourcePath))
 	if err != nil {
-		return nil, false
+		return stageConceptsRecord{}, false
 	}
 	var rec stageConceptsRecord
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return nil, false
+		return stageConceptsRecord{}, false
 	}
 	if sourceHash != "" && rec.SourceHash != "" && rec.SourceHash != sourceHash {
-		return nil, false
+		return stageConceptsRecord{}, false
 	}
 	if len(rec.Concepts) == 0 {
+		return stageConceptsRecord{}, false
+	}
+	return rec, true
+}
+
+func loadStageConcepts(projectDir, sourcePath, sourceHash string) ([]ExtractedConcept, bool) {
+	rec, ok := loadStageConceptsRecord(projectDir, sourcePath, sourceHash)
+	if !ok {
 		return nil, false
 	}
 	return rec.Concepts, true
@@ -824,6 +843,57 @@ func removeStageConcepts(projectDir, sourcePath string) {
 		return
 	}
 	_ = os.Remove(stageConceptsPath(projectDir, sourcePath))
+}
+
+func prepareStageWrittenResume(projectDir, outputDir, srcPath, srcHash string, concepts []ExtractedConcept, progress *Progress) ([]ExtractedConcept, []string, func(string)) {
+	if projectDir == "" || srcPath == "" {
+		return concepts, nil, nil
+	}
+	toWrite := concepts
+	var skipped []string
+	var stageWritten []string
+	stageWrittenSet := make(map[string]bool, len(concepts))
+	if rec, ok := loadStageConceptsRecord(projectDir, srcPath, srcHash); ok && len(rec.WrittenConcepts) > 0 {
+		recorded := make(map[string]bool, len(rec.WrittenConcepts))
+		for _, name := range rec.WrittenConcepts {
+			recorded[name] = true
+		}
+		var remaining []ExtractedConcept
+		for _, c := range concepts {
+			artRel := filepath.ToSlash(filepath.Join(outputDir, "concepts", c.Name+".md"))
+			if recorded[c.Name] {
+				if st, serr := os.Stat(filepath.Join(projectDir, artRel)); serr == nil && st.Size() > 0 {
+					stageWrittenSet[c.Name] = true
+					stageWritten = append(stageWritten, c.Name)
+					skipped = append(skipped, c.Name)
+					if progress != nil {
+						progress.ItemDone(c.Name, artRel)
+					}
+					continue
+				}
+			}
+			remaining = append(remaining, c)
+		}
+		if len(skipped) > 0 {
+			log.Info("Pass 3: skipping already-written staged concepts", "source", srcPath, "skipped", len(skipped), "remaining", len(remaining))
+		}
+		toWrite = remaining
+	}
+	onApplied := func(conceptName string) {
+		if stageWrittenSet[conceptName] {
+			return
+		}
+		stageWrittenSet[conceptName] = true
+		stageWritten = append(stageWritten, conceptName)
+		if serr := saveStageConceptsRecord(projectDir, srcPath, stageConceptsRecord{
+			SourceHash:      srcHash,
+			Concepts:        concepts,
+			WrittenConcepts: stageWritten,
+		}); serr != nil {
+			log.Warn("stage checkpoint: update written concepts failed", "path", srcPath, "concept", conceptName, "error", serr)
+		}
+	}
+	return toWrite, skipped, onApplied
 }
 
 func setItemSummaryPath(db store.DBHandle, sourcePath, summaryPath string) error {

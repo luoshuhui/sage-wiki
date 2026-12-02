@@ -13,7 +13,6 @@ import (
 
 	"github.com/xoai/sage-wiki/internal/config"
 	"github.com/xoai/sage-wiki/internal/embed"
-	"github.com/xoai/sage-wiki/internal/extract"
 	"github.com/xoai/sage-wiki/internal/llm"
 	"github.com/xoai/sage-wiki/internal/log"
 	"github.com/xoai/sage-wiki/internal/manifest"
@@ -394,6 +393,7 @@ func RepairPipelineIssues(ctx context.Context, projectDir string, selected []Pip
 		for _, p := range deletePaths {
 			removeStageConcepts(projectDir, p)
 			removeStageSummaries(projectDir, p)
+			removeStageEmbeds(projectDir, p)
 		}
 		if err := itemStore.DeleteByPaths(deletePaths); err != nil {
 			return nil, fmt.Errorf("pipeline repair: delete missing source items: %w", err)
@@ -420,6 +420,9 @@ func RepairPipelineIssues(ctx context.Context, projectDir string, selected []Pip
 						log.Warn("pipeline repair: remove broken summary failed", "path", sumAbs, "error", rmErr)
 					}
 				}
+			}
+			if hasAnyPass(f.ResetPasses, "embedded") {
+				removeStageEmbeds(projectDir, f.SourcePath)
 			}
 			if hasAnyPass(f.ResetPasses, "extracted") {
 				removeStageConcepts(projectDir, f.SourcePath)
@@ -471,17 +474,6 @@ func RepairPipelineIssues(ctx context.Context, projectDir string, selected []Pip
 		progress = NewProgress()
 	}
 
-	var exOpts []extract.ExtractOpts
-	if cfg.Parsers.External && cfg.Parsers.TrustExternal {
-		exReg, exErr := extract.LoadExternalParsers(projectDir)
-		if exErr != nil {
-			log.Warn("pipeline repair: loading external parsers", "error", exErr)
-		} else if exReg.HasParsers() {
-			exReg.Trusted = true
-			exOpts = []extract.ExtractOpts{{ExternalParsers: exReg, ParsersEnabled: true}}
-		}
-	}
-
 	promptsReg := prompts.NewRegistry()
 	if pErr := promptsReg.LoadFromDir(filepath.Join(projectDir, "prompts")); pErr != nil {
 		log.Warn("pipeline repair: load custom prompts failed", "error", pErr)
@@ -499,6 +491,7 @@ func RepairPipelineIssues(ctx context.Context, projectDir string, selected []Pip
 	serialCtx, serialCancel := context.WithCancel(ctx)
 	defer serialCancel()
 	guard := NewModelErrorGuard(cfg.Compiler.MaxConsecutiveModelErrorsOrDefault(), serialCancel)
+	exOpts := buildExtractOpts(projectDir, cfg, serialCtx, false)
 
 	var client *llm.Client
 	for _, p := range targetPaths {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/xoai/sage-wiki/internal/config"
+	"github.com/xoai/sage-wiki/internal/extract"
 	"github.com/xoai/sage-wiki/internal/log"
 	"github.com/xoai/sage-wiki/internal/manifest"
 	"github.com/xoai/sage-wiki/internal/metrics"
@@ -27,7 +28,7 @@ type passHooks struct {
 func defaultPassHooks() passHooks {
 	return passHooks{
 		indexTier0: func(projectDir string, items []CompileItem, cr *compileRun) int {
-			return indexRawSources(projectDir, items, cr.memStore, cr.itemStore, cr.progress, cr.exOpts...)
+			return indexRawSources(projectDir, items, cr.memStore, cr.itemStore, cr.progress, extract.WithContext(cr.opts.Ctx, cr.exOpts...)...)
 		},
 		indexTier1: func(projectDir string, items []CompileItem, cr *compileRun) (int, int) {
 			idx, emb, embedFailed := indexAndEmbedSourcesWithGuard(cr.opts.Ctx, projectDir, items, cr.memStore, cr.vecStore, cr.embedder,
@@ -104,6 +105,9 @@ func (w *Worker) openCycleRun(ctx context.Context) (*cycleRun, error) {
 // per tier in runTiers order, process through the existing pass functions,
 // release per item. Heartbeats run for the cycle's duration.
 func (w *Worker) processCycle(ctx context.Context) (bool, error) {
+	if ctx.Err() != nil {
+		return false, nil
+	}
 	cycleCtx, cycleCancel := context.WithCancel(ctx)
 	defer cycleCancel()
 
@@ -525,6 +529,9 @@ func (w *Worker) processCycle(ctx context.Context) (bool, error) {
 		if err := manifest.MergeSave(saveCtx, run.mfPath, run.base, run.mf); err != nil {
 			return true, fmt.Errorf("worker: save manifest: %w", err)
 		}
+	}
+	if ctx.Err() != nil {
+		return false, nil
 	}
 	return true, nil
 }

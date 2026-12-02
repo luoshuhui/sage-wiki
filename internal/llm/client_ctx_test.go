@@ -144,3 +144,25 @@ func TestChatCompletion_DelegatesToCtx(t *testing.T) {
 		t.Errorf("unexpected content: %q", resp.Content)
 	}
 }
+
+func TestRateLimiter_WaitCtxAbortsOnCancel(t *testing.T) {
+	limiter := newRateLimiter(6) // 10s interval
+	// Consume immediate first slot.
+	if err := limiter.waitCtx(context.Background()); err != nil {
+		t.Fatalf("first waitCtx: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	err := limiter.waitCtx(ctx)
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("waitCtx err = %v, want context.Canceled", err)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("waitCtx did not abort promptly: %v", elapsed)
+	}
+}

@@ -153,3 +153,37 @@ func TestWorker_RequeueExpiredOnStartup(t *testing.T) {
 		t.Errorf("expired lease not requeued on startup: %+v", got)
 	}
 }
+
+func TestWorker_ExitsImmediatelyWhenCancelledWhileWorking(t *testing.T) {
+	items := openWorkerTestStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+
+	var calls atomic.Int32
+	w := NewWorker(WorkerDeps{
+		ProjectDir: t.TempDir(),
+		Items:      items,
+		Coord:      NewCompileCoordinator(),
+		Progress:   NewProgress(),
+		Config:     ResolveWorkerConfig(config.WorkerConfig{}),
+		Process: func(ctx context.Context) (bool, error) {
+			calls.Add(1)
+			cancel()
+			return true, nil
+		},
+	})
+
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Worker.Run did not exit after cancellation when cycle returned worked=true")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("Process calls = %d, want 1", got)
+	}
+}

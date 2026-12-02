@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,9 +39,10 @@ type Config struct {
 	Linting     LintingConfig  `yaml:"linting"`
 	Serve       ServeConfig    `yaml:"serve"`
 	Ontology    OntologyConfig `yaml:"ontology,omitempty"`
-	Trust       TrustConfig    `yaml:"trust,omitempty"`
-	Parsers     ParsersConfig  `yaml:"parsers,omitempty"`
-	TypeSignals []TypeSignal   `yaml:"type_signals,omitempty"`
+	Trust         TrustConfig                   `yaml:"trust,omitempty"`
+	Parsers       ParsersConfig                 `yaml:"parsers,omitempty"`
+	PDFExtractors map[string]PDFExtractorConfig `yaml:"pdf_extractors,omitempty"`
+	TypeSignals   []TypeSignal                  `yaml:"type_signals,omitempty"`
 	Storage     StorageConfig  `yaml:"storage,omitempty"`
 	Vectors     VectorsConfig  `yaml:"vectors,omitempty"`
 	Mirror      MirrorConfig   `yaml:"mirror,omitempty"`
@@ -226,10 +228,29 @@ type VaultConfig struct {
 }
 
 type Source struct {
-	Path     string `yaml:"path"`
-	Type     string `yaml:"type"`
-	Watch    bool   `yaml:"watch"`
-	ReadOnly bool   `yaml:"read_only,omitempty"`
+	Path         string `yaml:"path"`
+	Type         string `yaml:"type"`
+	Watch        bool   `yaml:"watch"`
+	ReadOnly     bool   `yaml:"read_only,omitempty"`
+	PDFExtractor string `yaml:"pdf_extractor,omitempty"`
+}
+
+// PDFExtractorConfig configures a named PDF extraction backend referenced by
+// sources[].pdf_extractor ("pdftotext", local "docling" CLI, or "mineru" V1 API).
+type PDFExtractorConfig struct {
+	Type                string            `yaml:"type,omitempty"`
+	Command             string            `yaml:"command,omitempty"`
+	Args                []string          `yaml:"args,omitempty"`
+	ArtifactsPath       string            `yaml:"artifacts_path,omitempty"`
+	Device              string            `yaml:"device,omitempty"`
+	ImageExportMode     string            `yaml:"image_export_mode,omitempty"`
+	BaseURL             string            `yaml:"base_url,omitempty"`
+	APIKey              string            `yaml:"api_key,omitempty"`
+	Tier                string            `yaml:"tier,omitempty"`
+	OCRMode             string            `yaml:"ocr_mode,omitempty"`
+	TimeoutSeconds      int               `yaml:"timeout_seconds,omitempty"`
+	PollIntervalSeconds int               `yaml:"poll_interval_seconds,omitempty"`
+	Env                 map[string]string `yaml:"env,omitempty"`
 }
 
 type APIConfig struct {
@@ -1391,6 +1412,9 @@ func (c *Config) Validate() error {
 	if len(c.Sources) == 0 {
 		return fmt.Errorf("config: at least one source is required")
 	}
+	if err := c.validatePDFExtractors(); err != nil {
+		return err
+	}
 	if c.API.Provider != "" {
 		validProviders := map[string]bool{
 			"anthropic": true, "openai": true, "gemini": true, "ollama": true, "openai-compatible": true, "qwen": true,
@@ -1661,9 +1685,9 @@ func (c *Config) ResolveSources(projectDir string) []string {
 //
 // The input path may be absolute or relative to projectDir. Sources with
 // relative paths are resolved against projectDir for comparison.
-func (c *Config) TypeForPath(projectDir, path string) string {
+func (c *Config) sourceForPath(projectDir, path string) (Source, bool) {
 	if len(c.Sources) == 0 {
-		return ""
+		return Source{}, false
 	}
 	absPath := path
 	if !filepath.IsAbs(absPath) {
@@ -1692,6 +1716,11 @@ func (c *Config) TypeForPath(projectDir, path string) string {
 			}
 		}
 	}
+	return bestSrc, matched
+}
+
+func (c *Config) TypeForPath(projectDir, path string) string {
+	bestSrc, matched := c.sourceForPath(projectDir, path)
 	if !matched {
 		return ""
 	}
@@ -1699,6 +1728,87 @@ func (c *Config) TypeForPath(projectDir, path string) string {
 		return ""
 	}
 	return bestSrc.Type
+}
+
+// PDFExtractorForPath returns the configured pdf_extractor name for the source
+// root containing path (longest path-boundary match), or "" for default pdftotext.
+func (c *Config) PDFExtractorForPath(projectDir, path string) string {
+	bestSrc, matched := c.sourceForPath(projectDir, path)
+	if !matched {
+		return ""
+	}
+	return strings.TrimSpace(bestSrc.PDFExtractor)
+}
+
+func isBuiltinPDFExtractorType(t string) bool {
+	return t == "pdftotext" || t == "docling" || t == "mineru"
+}
+
+// ResolvePDFExtractor resolves a named or built-in PDF extractor configuration.
+func (c *Config) ResolvePDFExtractor(name string) (PDFExtractorConfig, bool) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "pdftotext"
+	}
+	if c != nil && c.PDFExtractors != nil {
+		if cfg, ok := c.PDFExtractors[name]; ok {
+			if cfg.Type == "" && isBuiltinPDFExtractorType(name) {
+				cfg.Type = name
+			}
+			return cfg, true
+		}
+	}
+	if isBuiltinPDFExtractorType(name) {
+		return PDFExtractorConfig{Type: name}, true
+	}
+	return PDFExtractorConfig{}, false
+}
+
+func (c *Config) validatePDFExtractors() error {
+	if len(c.PDFExtractors) > 0 {
+		names := make([]string, 0, len(c.PDFExtractors))
+		for name := range c.PDFExtractors {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			ec := c.PDFExtractors[name]
+			typ := ec.Type
+			if typ == "" && isBuiltinPDFExtractorType(name) {
+				typ = name
+			}
+			if !isBuiltinPDFExtractorType(typ) {
+				return fmt.Errorf("config: pdf_extractors.%s.type: unknown value %q (valid: pdftotext, docling, mineru)", name, typ)
+			}
+			if ec.TimeoutSeconds < 0 {
+				return fmt.Errorf("config: pdf_extractors.%s.timeout_seconds must be >= 0", name)
+			}
+			if ec.PollIntervalSeconds < 0 {
+				return fmt.Errorf("config: pdf_extractors.%s.poll_interval_seconds must be >= 0", name)
+			}
+			if typ == "mineru" {
+				switch ec.Tier {
+				case "", "flash", "basic", "standard", "advanced":
+				default:
+					return fmt.Errorf("config: pdf_extractors.%s.tier: unknown value %q (valid: flash, basic, standard, advanced)", name, ec.Tier)
+				}
+				switch ec.OCRMode {
+				case "", "auto", "txt", "ocr":
+				default:
+					return fmt.Errorf("config: pdf_extractors.%s.ocr_mode: unknown value %q (valid: auto, txt, ocr)", name, ec.OCRMode)
+				}
+			}
+		}
+	}
+	for i, s := range c.Sources {
+		if strings.TrimSpace(s.PDFExtractor) == "" {
+			continue
+		}
+		if _, ok := c.ResolvePDFExtractor(s.PDFExtractor); !ok {
+			return fmt.Errorf("config: sources[%d].pdf_extractor: unknown extractor %q (built-in: pdftotext, docling, mineru; or define under pdf_extractors)", i, s.PDFExtractor)
+		}
+	}
+	return nil
 }
 
 // expandEnvVars replaces ${VAR} references with environment variable values.

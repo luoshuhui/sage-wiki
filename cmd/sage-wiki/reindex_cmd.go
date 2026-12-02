@@ -13,6 +13,7 @@ import (
 	"github.com/xoai/sage-wiki/internal/memory"
 	"github.com/xoai/sage-wiki/internal/storedial"
 	"github.com/xoai/sage-wiki/internal/vectors"
+	"github.com/xoai/sage-wiki/pkg/engine"
 )
 
 var reindexCmd = &cobra.Command{
@@ -62,6 +63,12 @@ func runReindex(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("reindex: %w", err)
 	}
 
+	unlock, lockErr := engine.AcquireWorkspaceLock(dir)
+	if lockErr != nil {
+		return fmt.Errorf("reindex: workspace %s is already in use by another sage-wiki process: %w", dir, lockErr)
+	}
+	defer unlock()
+
 	db, err := storedial.OpenConcrete(dir, cfg.Storage)
 	if err != nil {
 		return cli.CLIError(outputFormat, err)
@@ -80,8 +87,15 @@ func runReindex(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return cli.CLIError(outputFormat, fmt.Errorf("reading the chunk index: %w", err))
 	}
-	res, err := compiler.BackfillChunks(dir, cfg.Output, cfg.Search.ChunkSizeOrDefault(),
-		cfg.Search.ChunkOverlapOrDefault(), chunkStore, vecStore, embedder, db)
+	reCtx, stop := interruptContext()
+	defer stop()
+	var prog *compiler.Progress
+	if outputFormat != "json" {
+		prog = compiler.NewProgress()
+	}
+	res, err := compiler.BackfillChunksWithContext(reCtx, dir, cfg.Output, cfg.Search.ChunkSizeOrDefault(),
+		cfg.Search.ChunkOverlapOrDefault(), chunkStore, vecStore, embedder, db, prog,
+		compiler.BuildExtractOpts(dir, cfg, reCtx)...)
 	if err != nil {
 		return cli.CLIError(outputFormat, err)
 	}

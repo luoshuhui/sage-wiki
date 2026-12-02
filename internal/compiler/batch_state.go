@@ -220,13 +220,20 @@ func stripLegacyBatch(projectDir string) error {
 // recovery the batch-resume error message promises ("clear checkpoint with
 // --fresh"; spec D3). Best-effort: removal failures are logged, not fatal.
 func clearAllCheckpoints(projectDir string) {
-	for _, p := range []string{batchCheckpointPath(projectDir), legacyCheckpointPath(projectDir)} {
+	for _, p := range []string{
+		batchCheckpointPath(projectDir),
+		legacyCheckpointPath(projectDir),
+		reembedCheckpointPath(projectDir),
+		reindexCheckpointPath(projectDir),
+	} {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			log.Warn("fresh: failed to remove checkpoint", "path", p, "error", err)
 		}
 	}
-	if err := os.RemoveAll(filepath.Join(projectDir, ".sage", "stage-summaries")); err != nil {
-		log.Warn("fresh: failed to remove stage-summaries", "error", err)
+	for _, dirName := range []string{"stage-summaries", "stage-concepts", "stage-embeds"} {
+		if err := os.RemoveAll(filepath.Join(projectDir, ".sage", dirName)); err != nil {
+			log.Warn("fresh: failed to remove stage dir", "dir", dirName, "error", err)
+		}
 	}
 }
 

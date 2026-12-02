@@ -709,6 +709,11 @@ func ExtractTriplesPass(
 	failures := 0
 	cancelled := false
 	guard := modelErrorGuardFromContext(ctx)
+	prog := progressFromContext(ctx)
+	if prog != nil {
+		prog.StartPhase("Pass 2b: Extract triples", len(summaries))
+		defer prog.EndPhase()
+	}
 
 	for i, s := range summaries {
 		wg.Add(1)
@@ -724,6 +729,9 @@ func ExtractTriplesPass(
 				cancelled = true
 				mu.Unlock()
 				return
+			}
+			if prog != nil {
+				prog.ItemStart(s.SourcePath)
 			}
 
 			// SPEC-08 D6: the per-doc budget (shared with the doc's Pass-1
@@ -756,6 +764,9 @@ func ExtractTriplesPass(
 				if cancelUnit != nil {
 					cancelUnit()
 				}
+				if prog != nil {
+					prog.ItemDone(s.SourcePath, "empty")
+				}
 				return
 			}
 			doc := s
@@ -785,11 +796,17 @@ func ExtractTriplesPass(
 					failures++
 					log.Warn("triples: extraction failed", "source", s.SourcePath, "error", err)
 					guard.RecordError(err)
+					if prog != nil {
+						prog.ItemError(s.SourcePath, err)
+					}
 				}
 				mu.Unlock()
 				return
 			}
 			guard.RecordSuccess()
+			if prog != nil {
+				prog.ItemDone(s.SourcePath, fmt.Sprintf("%d entities, %d relations", len(graph.Entities), len(graph.Relations)))
+			}
 			results[i] = extraction{graph: graph, sourceDoc: sourceDoc, body: doc.Summary, ok: true}
 		}(i, s)
 	}

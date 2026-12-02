@@ -17,6 +17,7 @@ import (
 	"github.com/xoai/sage-wiki/internal/log"
 	"github.com/xoai/sage-wiki/internal/metrics"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -477,7 +478,13 @@ func reconcileStartup(ctx context.Context, dir string) {
 	}
 	defer backend.Close()
 
-	res, err := wiki.ReconcileBackend(ctx, dir, cfg, backend, embed.NewFromConfig(cfg))
+	var reportedReindex int
+	res, err := wiki.ReconcileBackendWithProgress(ctx, dir, cfg, backend, embed.NewFromConfig(cfg), func(checked, total, reindexed, dropped int, current string) {
+		reportedReindex++
+		if reportedReindex == 1 || reportedReindex%10 == 0 || total <= 20 {
+			fmt.Fprintf(os.Stderr, "reconcile: [%d/%d] re-indexing %s (reindexed=%d)\n", checked, total, current, reindexed)
+		}
+	})
 	if err != nil {
 		log.Warn("startup reconcile failed", "error", err)
 		return
@@ -491,6 +498,42 @@ func reconcileStartup(ctx context.Context, dir string) {
 	}
 }
 
+// interruptContext returns a context cancelled on the first SIGINT/SIGTERM and
+// forces immediate exit (code 130) on a second signal so shutdown can never
+// hang. Always call the returned stop function on normal return to unregister
+// signal handlers and release the watcher goroutine.
+func interruptContext() (context.Context, func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+			return
+		case <-sigCh:
+			fmt.Fprintln(os.Stderr, "\nCancelling — finishing in-flight work; press Ctrl-C again to force quit.")
+			cancel()
+		}
+		select {
+		case <-done:
+			return
+		case <-sigCh:
+			fmt.Fprintln(os.Stderr, "\nForce quit.")
+			os.Exit(130)
+		}
+	}()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			signal.Stop(sigCh)
+			close(done)
+			cancel()
+		})
+	}
+	return ctx, stop
+}
+
 func runCompile(cmd *cobra.Command, args []string) error {
 	defer metrics.LogSnapshot() // P2-2: one-shot CLI metrics are never lost
 	dir, _ := filepath.Abs(projectDir)
@@ -500,6 +543,11 @@ func runCompile(cmd *cobra.Command, args []string) error {
 
 	reEmbed, _ := cmd.Flags().GetBool("re-embed")
 	if reEmbed {
+		unlock, lockErr := engine.AcquireWorkspaceLock(dir)
+		if lockErr != nil {
+			return fmt.Errorf("re-embed: workspace %s is already in use by another sage-wiki process: %w", dir, lockErr)
+		}
+		defer unlock()
 		// P2-1: inject the Backend so re-embed honors storage.backend.
 		cfg, err := config.Load(resolveConfigPath(dir))
 		if err != nil {
@@ -510,7 +558,9 @@ func runCompile(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("re-embed: open db: %w", err)
 		}
 		defer backend.Close()
-		count, err := compiler.ReEmbed(dir, backend)
+		reCtx, stop := interruptContext()
+		defer stop()
+		count, err := compiler.ReEmbedWithOpts(reCtx, dir, backend, compiler.NewProgress())
 		if err != nil {
 			return err
 		}
@@ -526,7 +576,7 @@ func runCompile(cmd *cobra.Command, args []string) error {
 		}
 		defer unlock()
 
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, stop := interruptContext()
 		defer stop()
 
 		result, err := compiler.ReExtract(dir, compiler.WithContext(ctx), compiler.WithProgress(compiler.NewProgress()))
@@ -551,22 +601,9 @@ func runCompile(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("batch mode is incompatible with watch mode: batch compiles cannot be triggered by watch events")
 	}
 
-	// Cancellable compile: the first Ctrl-C / SIGTERM cancels gracefully (finishes
-	// in-flight work, writes the checkpoint so the next run resumes); a second
-	// forces an immediate exit.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sigCh)
-	go func() {
-		<-sigCh
-		fmt.Fprintln(os.Stderr, "\nCancelling — finishing in-flight work; press Ctrl-C again to force quit.")
-		cancel()
-		<-sigCh
-		fmt.Fprintln(os.Stderr, "\nForce quit.")
-		os.Exit(130)
-	}()
+	// Cancellable compile: first Ctrl-C cancels gracefully; second forces exit.
+	ctx, stop := interruptContext()
+	defer stop()
 
 	// Heal any file<->DB drift before compiling (REL-03 / D5). Runs before the
 	// batch branching (which lives inside Compile) so `compile` and `compile
@@ -731,10 +768,16 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	ctx, stop := interruptContext()
+	defer stop()
+
 	// Heal any file<->DB drift once at server start, before either server is
 	// built (D5). Doing it here — not inside mcp.NewServer and web.NewWebServer —
 	// means `serve --ui` (which builds both) still reconciles exactly once.
-	reconcileStartup(context.Background(), dir)
+	reconcileStartup(ctx, dir)
+	if ctx.Err() != nil {
+		return nil
+	}
 
 	// HTTP mode (SPEC-02): --addr set, OR bare `serve` with no --transport
 	// and no --ui. Takes the workspace lock; REST + streamable MCP +
@@ -744,7 +787,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if addr == "" {
 			addr = "127.0.0.1:8484"
 		}
-		return runServeHTTP(cmd, dir, addr)
+		return runServeHTTP(cmd, ctx, dir, addr)
 	}
 
 	// Shared serve-mode compile state (P2-3): one coordinator + one progress
@@ -831,9 +874,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 		addr := net.JoinHostPort(bind, strconv.Itoa(port))
 
-		// Graceful shutdown on SIGINT/SIGTERM.
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
 		if deps.WorkerEnabled() {
 			deps.StartWorker(ctx)
 			fmt.Fprintln(os.Stderr, "⚙️  compile worker started (serve.worker).")
@@ -852,8 +892,6 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	defer srv.Close() // also fires the P2-2 shutdown snapshot (D8)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if deps.WorkerEnabled() {
 		deps.StartWorker(ctx)
 		fmt.Fprintln(os.Stderr, "⚙️  compile worker started (serve.worker).")
@@ -1491,7 +1529,7 @@ func useHTTPMode(addr string, transportChanged, ui bool) bool {
 
 // runServeHTTP is the SPEC-02 unified server: workspace lock + REST +
 // streamable MCP + metrics + graceful drain on one listener.
-func runServeHTTP(cmd *cobra.Command, dir, addr string) error {
+func runServeHTTP(cmd *cobra.Command, ctx context.Context, dir, addr string) error {
 	workspace, _ := cmd.Flags().GetString("workspace")
 	if workspace != "" {
 		dir, _ = filepath.Abs(workspace)
@@ -1635,8 +1673,6 @@ func runServeHTTP(cmd *cobra.Command, dir, addr string) error {
 	liveHandler.Store(srv.Handler())
 	ready.Store(true)
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if deps.WorkerEnabled() {
 		deps.StartWorker(ctx)
 	}
@@ -1668,7 +1704,7 @@ func runServeMulti(cmd *cobra.Command, root, addr string) error {
 	abs, _ := filepath.Abs(root)
 	maxOpen, _ := cmd.Flags().GetInt("max-open")
 	idleClose, _ := cmd.Flags().GetDuration("idle-close")
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptContext()
 	defer stop()
 	ms, err := serve.NewMulti(ctx, serve.MultiConfig{
 		Root:                  abs,

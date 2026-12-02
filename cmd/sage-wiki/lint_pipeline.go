@@ -2,13 +2,9 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"fmt"
-	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/xoai/sage-wiki/internal/cli"
@@ -95,7 +91,7 @@ func runLintPipeline(cmd *cobra.Command, args []string) error {
 	}
 	defer unlock()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptContext()
 	defer stop()
 
 	repairRes, err := compiler.RepairPipelineIssues(ctx, dir, selected, compiler.RepairOpts{

@@ -2,6 +2,7 @@ package embed
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,28 @@ type Embedder interface {
 	Embed(text string) ([]float32, error)
 	Dimensions() int
 	Name() string
+}
+
+// ContextEmbedder is an optional extension for embedders that support context
+// cancellation of in-flight HTTP calls, retries, and rate-limit waits.
+type ContextEmbedder interface {
+	Embedder
+	EmbedContext(ctx context.Context, text string) ([]float32, error)
+}
+
+// EmbedWithContext invokes EmbedContext when e implements ContextEmbedder,
+// falling back to Embed otherwise.
+func EmbedWithContext(ctx context.Context, e Embedder, text string) ([]float32, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if ce, ok := e.(ContextEmbedder); ok {
+		return ce.EmbedContext(ctx, text)
+	}
+	return e.Embed(text)
 }
 
 // Default embedding models per provider.
@@ -247,6 +270,16 @@ func (e *APIEmbedder) setDims(d int) {
 const maxEmbedChars = 5000
 
 func (e *APIEmbedder) Embed(text string) ([]float32, error) {
+	return e.EmbedContext(context.Background(), text)
+}
+
+func (e *APIEmbedder) EmbedContext(ctx context.Context, text string) ([]float32, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// Defense-in-depth: empty or whitespace-only input is rejected by some
 	// OpenAI-compatible embedding endpoints — bge-m3 returns HTTP 400 (code
 	// 20015) for "" and newline-only input. The chunker (internal/extract) is
@@ -257,29 +290,34 @@ func (e *APIEmbedder) Embed(text string) ([]float32, error) {
 		return nil, fmt.Errorf("embed: empty or whitespace-only input text")
 	}
 	if e.limiter != nil {
-		e.limiter.wait()
+		if err := e.limiter.waitCtx(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if e.provider == "gemini" {
-		return retryableEmbed(func() ([]float32, error) {
-			return e.embedGemini(text)
+		return retryableEmbedCtx(ctx, func() ([]float32, error) {
+			return e.embedGemini(ctx, text)
 		})
 	}
 	runes := []rune(text)
 	if len(runes) <= maxEmbedChars {
-		return retryableEmbed(func() ([]float32, error) {
-			return e.embedOpenAI(text)
+		return retryableEmbedCtx(ctx, func() ([]float32, error) {
+			return e.embedOpenAI(ctx, text)
 		})
 	}
-	return e.embedOpenAILong(runes)
+	return e.embedOpenAILong(ctx, runes)
 }
 
 // embedOpenAILong splits overly-long input into rune-aligned chunks, embeds
 // each chunk, and mean-pools the resulting vectors so downstream storage still
 // receives a single fixed-dimension embedding per document.
-func (e *APIEmbedder) embedOpenAILong(runes []rune) ([]float32, error) {
+func (e *APIEmbedder) embedOpenAILong(ctx context.Context, runes []rune) ([]float32, error) {
 	var pooled []float32
 	chunks := 0
 	for i := 0; i < len(runes); i += maxEmbedChars {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		end := i + maxEmbedChars
 		if end > len(runes) {
 			end = len(runes)
@@ -291,8 +329,8 @@ func (e *APIEmbedder) embedOpenAILong(runes []rune) ([]float32, error) {
 		if strings.TrimSpace(seg) == "" {
 			continue
 		}
-		vec, err := retryableEmbed(func() ([]float32, error) {
-			return e.embedOpenAI(seg)
+		vec, err := retryableEmbedCtx(ctx, func() ([]float32, error) {
+			return e.embedOpenAI(ctx, seg)
 		})
 		if err != nil {
 			return nil, fmt.Errorf("embed: chunk %d/%d: %w", chunks+1, (len(runes)+maxEmbedChars-1)/maxEmbedChars, err)
@@ -319,7 +357,7 @@ func (e *APIEmbedder) embedOpenAILong(runes []rune) ([]float32, error) {
 }
 
 // embedOpenAI uses the OpenAI-compatible /embeddings endpoint.
-func (e *APIEmbedder) embedOpenAI(text string) ([]float32, error) {
+func (e *APIEmbedder) embedOpenAI(ctx context.Context, text string) ([]float32, error) {
 	url := e.embeddingURL()
 
 	body, _ := json.Marshal(map[string]any{
@@ -327,7 +365,7 @@ func (e *APIEmbedder) embedOpenAI(text string) ([]float32, error) {
 		"input": text,
 	})
 
-	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("embed: create request: %w", err)
 	}
@@ -378,7 +416,7 @@ func (e *APIEmbedder) embedOpenAI(text string) ([]float32, error) {
 }
 
 // embedGemini uses the Gemini-native /models/{model}:embedContent endpoint.
-func (e *APIEmbedder) embedGemini(text string) ([]float32, error) {
+func (e *APIEmbedder) embedGemini(ctx context.Context, text string) ([]float32, error) {
 	base := e.baseURL
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com/v1beta"
@@ -394,7 +432,7 @@ func (e *APIEmbedder) embedGemini(text string) ([]float32, error) {
 		},
 	})
 
-	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("embed: create request: %w", err)
 	}
@@ -478,21 +516,38 @@ func (e *OllamaEmbedder) setDims(d int) {
 }
 
 func (e *OllamaEmbedder) Embed(text string) ([]float32, error) {
-	if e.limiter != nil {
-		e.limiter.wait()
+	return e.EmbedContext(context.Background(), text)
+}
+
+func (e *OllamaEmbedder) EmbedContext(ctx context.Context, text string) ([]float32, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	return retryableEmbed(func() ([]float32, error) {
-		return e.embedOllama(text)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if e.limiter != nil {
+		if err := e.limiter.waitCtx(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return retryableEmbedCtx(ctx, func() ([]float32, error) {
+		return e.embedOllama(ctx, text)
 	})
 }
 
-func (e *OllamaEmbedder) embedOllama(text string) ([]float32, error) {
+func (e *OllamaEmbedder) embedOllama(ctx context.Context, text string) ([]float32, error) {
 	body, _ := json.Marshal(map[string]any{
 		"model":  e.model,
 		"prompt": text,
 	})
 
-	resp, err := e.client.Post("http://localhost:11434/api/embeddings", "application/json", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://localhost:11434/api/embeddings", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("ollama embed: create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := e.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("ollama embed: %w", err)
 	}
@@ -554,11 +609,36 @@ const maxEmbedRetries = 3
 var embedSleepFn = time.Sleep
 
 func retryableEmbed(fn func() ([]float32, error)) ([]float32, error) {
+	return retryableEmbedCtx(context.Background(), fn)
+}
+
+func sleepEmbed(ctx context.Context, d time.Duration) error {
+	if ctx == nil || ctx.Done() == nil {
+		embedSleepFn(d)
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func retryableEmbedCtx(ctx context.Context, fn func() ([]float32, error)) ([]float32, error) {
 	var lastErr error
 	for attempt := 0; attempt <= maxEmbedRetries; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		vec, err := fn()
 		if err == nil {
 			return vec, nil
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
 
 		// Retryable: embedHTTPError with 429/503, OR a truncation-class
@@ -586,7 +666,9 @@ func retryableEmbed(fn func() ([]float32, error)) ([]float32, error) {
 			jitter := time.Duration(float64(base) * (0.75 + rand.Float64()*0.5))
 			delay = jitter
 		}
-		embedSleepFn(delay)
+		if serr := sleepEmbed(ctx, delay); serr != nil {
+			return nil, serr
+		}
 	}
 
 	var httpErr *embedHTTPError
@@ -607,8 +689,15 @@ type embedRateLimiter struct {
 }
 
 func (r *embedRateLimiter) wait() {
+	_ = r.waitCtx(context.Background())
+}
+
+func (r *embedRateLimiter) waitCtx(ctx context.Context) error {
 	if r.interval == 0 {
-		return
+		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 	r.mu.Lock()
 	now := time.Now()
@@ -619,8 +708,21 @@ func (r *embedRateLimiter) wait() {
 	r.nextSlot = wakeAt.Add(r.interval)
 	r.mu.Unlock()
 
-	if d := time.Until(wakeAt); d > 0 {
+	d := time.Until(wakeAt)
+	if d <= 0 {
+		return nil
+	}
+	if ctx == nil || ctx.Done() == nil {
 		time.Sleep(d)
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 

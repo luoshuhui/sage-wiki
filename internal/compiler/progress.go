@@ -1,12 +1,36 @@
 package compiler
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
 	"sync"
 	"time"
 )
+
+type progressCtxKey struct{}
+
+// WithProgressContext attaches a Progress reporter to ctx for passes whose
+// signatures take context.Context directly (Pass 2b triples, Pass 4 resolve &
+// communities). Nil p returns ctx unchanged.
+func WithProgressContext(ctx context.Context, p *Progress) context.Context {
+	if p == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, progressCtxKey{}, p)
+}
+
+func progressFromContext(ctx context.Context) *Progress {
+	if ctx == nil {
+		return nil
+	}
+	p, _ := ctx.Value(progressCtxKey{}).(*Progress)
+	return p
+}
 
 // ProgressEvent is one observable progress occurrence (P2-3, spec C6).
 // Type is one of: phase, item, error, queue, done. Status qualifies item

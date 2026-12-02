@@ -593,8 +593,17 @@ func newRateLimiter(requestsPerMinute int) *rateLimiter {
 // wait blocks just long enough that the calling goroutine's request respects
 // the limiter's spacing. The mutex is NOT held across the sleep.
 func (r *rateLimiter) wait() {
+	_ = r.waitCtx(context.Background())
+}
+
+// waitCtx is wait with context cancellation: an interrupted caller aborts
+// immediately instead of sleeping out its reserved slot.
+func (r *rateLimiter) waitCtx(ctx context.Context) error {
 	if r.interval == 0 {
-		return
+		return nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
 	}
 
 	r.mu.Lock()
@@ -606,8 +615,21 @@ func (r *rateLimiter) wait() {
 	r.nextSlot = wakeAt.Add(r.interval)
 	r.mu.Unlock()
 
-	if d := time.Until(wakeAt); d > 0 {
+	d := time.Until(wakeAt)
+	if d <= 0 {
+		return nil
+	}
+	if ctx == nil || ctx.Done() == nil {
 		time.Sleep(d)
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 

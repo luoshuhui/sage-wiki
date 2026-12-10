@@ -15,6 +15,7 @@ import (
 	"github.com/xoai/sage-wiki/internal/linter"
 	mcppkg "github.com/xoai/sage-wiki/internal/mcp"
 	"github.com/xoai/sage-wiki/internal/mirror"
+	"github.com/xoai/sage-wiki/internal/store"
 	"github.com/xoai/sage-wiki/pkg/events"
 )
 
@@ -22,8 +23,8 @@ import (
 // ONE coordinator serializing MCP/on-demand compiles with the queue worker,
 // ONE progress hub both feed, and the worker itself (nil when disabled).
 type Deps struct {
-	coord     *compiler.CompileCoordinator
-	progress  *compiler.Progress
+	coord       *compiler.CompileCoordinator
+	progress    *compiler.Progress
 	worker      *compiler.Worker
 	workerApp   *app.App // the worker's own backend handle; nil when disabled
 	workerWG    sync.WaitGroup
@@ -114,6 +115,7 @@ func AssembleDeps(dir string) (*Deps, error) {
 		return nil, fmt.Errorf("serve deps: worker backend: %w", err)
 	}
 	d.workerApp = a
+	store.ApplySourcePriorities(a.Backend.CompileItems(), compiler.ResolveSourcePriorities(dir, cfg.Sources))
 	d.worker = compiler.NewWorkerForServe(dir, a.Backend, d.coord, d.progress, cfg.Serve.Worker)
 	assembleMirrorShipper(d, dir, cfg)
 	return d, nil

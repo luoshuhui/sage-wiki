@@ -22,32 +22,32 @@ var typeNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // Config represents the sage-wiki project configuration.
 type Config struct {
-	Extends     string         `yaml:"extends,omitempty"`
-	Version     int            `yaml:"version"`
-	Project     string         `yaml:"project"`
-	Description string         `yaml:"description"`
-	Language    string         `yaml:"language,omitempty"`
-	Vault       *VaultConfig   `yaml:"vault,omitempty"`
-	Sources     []Source       `yaml:"sources"`
-	Output      string         `yaml:"output"`
-	Ignore      []string       `yaml:"ignore,omitempty"`
-	API         APIConfig      `yaml:"api"`
-	Models      ModelsConfig   `yaml:"models"`
-	Embed       *EmbedConfig   `yaml:"embed,omitempty"`
-	Compiler    CompilerConfig `yaml:"compiler"`
-	Search      SearchConfig   `yaml:"search"`
-	Linting     LintingConfig  `yaml:"linting"`
-	Serve       ServeConfig    `yaml:"serve"`
-	Ontology    OntologyConfig `yaml:"ontology,omitempty"`
+	Extends       string                        `yaml:"extends,omitempty"`
+	Version       int                           `yaml:"version"`
+	Project       string                        `yaml:"project"`
+	Description   string                        `yaml:"description"`
+	Language      string                        `yaml:"language,omitempty"`
+	Vault         *VaultConfig                  `yaml:"vault,omitempty"`
+	Sources       []Source                      `yaml:"sources"`
+	Output        string                        `yaml:"output"`
+	Ignore        []string                      `yaml:"ignore,omitempty"`
+	API           APIConfig                     `yaml:"api"`
+	Models        ModelsConfig                  `yaml:"models"`
+	Embed         *EmbedConfig                  `yaml:"embed,omitempty"`
+	Compiler      CompilerConfig                `yaml:"compiler"`
+	Search        SearchConfig                  `yaml:"search"`
+	Linting       LintingConfig                 `yaml:"linting"`
+	Serve         ServeConfig                   `yaml:"serve"`
+	Ontology      OntologyConfig                `yaml:"ontology,omitempty"`
 	Trust         TrustConfig                   `yaml:"trust,omitempty"`
 	Parsers       ParsersConfig                 `yaml:"parsers,omitempty"`
 	PDFExtractors map[string]PDFExtractorConfig `yaml:"pdf_extractors,omitempty"`
 	TypeSignals   []TypeSignal                  `yaml:"type_signals,omitempty"`
-	Storage     StorageConfig  `yaml:"storage,omitempty"`
-	Vectors     VectorsConfig  `yaml:"vectors,omitempty"`
-	Mirror      MirrorConfig   `yaml:"mirror,omitempty"`
-	Events      EventsConfig   `yaml:"events,omitempty"`
-	Limits      limits.Limits  `yaml:"limits,omitempty"`
+	Storage       StorageConfig                 `yaml:"storage,omitempty"`
+	Vectors       VectorsConfig                 `yaml:"vectors,omitempty"`
+	Mirror        MirrorConfig                  `yaml:"mirror,omitempty"`
+	Events        EventsConfig                  `yaml:"events,omitempty"`
+	Limits        limits.Limits                 `yaml:"limits,omitempty"`
 }
 
 // MirrorEncryptionConfig tunes optional client-side encryption (SPEC-03).
@@ -233,6 +233,7 @@ type Source struct {
 	Watch        bool   `yaml:"watch"`
 	ReadOnly     bool   `yaml:"read_only,omitempty"`
 	PDFExtractor string `yaml:"pdf_extractor,omitempty"`
+	Priority     int    `yaml:"priority,omitempty"`
 }
 
 // PDFExtractorConfig configures a named PDF extraction backend referenced by
@@ -250,6 +251,7 @@ type PDFExtractorConfig struct {
 	OCRMode             string            `yaml:"ocr_mode,omitempty"`
 	TimeoutSeconds      int               `yaml:"timeout_seconds,omitempty"`
 	PollIntervalSeconds int               `yaml:"poll_interval_seconds,omitempty"`
+	CancelCommand       string            `yaml:"cancel_command,omitempty"`
 	Env                 map[string]string `yaml:"env,omitempty"`
 }
 
@@ -280,15 +282,15 @@ type EmbedConfig struct {
 }
 
 type CompilerConfig struct {
-	MaxParallel      int `yaml:"max_parallel"`
-	DebounceSeconds  int `yaml:"debounce_seconds"`
+	MaxParallel               int `yaml:"max_parallel"`
+	DebounceSeconds           int `yaml:"debounce_seconds"`
 	SummaryMaxTokens          int `yaml:"summary_max_tokens"`
 	SummaryGroupMaxBytes      int `yaml:"summary_group_max_bytes,omitempty"`      // max UTF-8 bytes per summarize group (0 = unlimited)
 	SummaryChunkMinTokens     int `yaml:"summary_chunk_min_tokens,omitempty"`     // minimum output tokens per chunk summary group (default: 1000)
 	MaxConsecutiveModelErrors int `yaml:"max_consecutive_model_errors,omitempty"` // abort compile after N consecutive model errors (default: 3)
 	ArticleMaxTokens          int `yaml:"article_max_tokens"`
-	ExtractMaxTokens int `yaml:"extract_max_tokens,omitempty"` // max output tokens for concept extraction (default: 8192)
-	ExtractBatchSize int `yaml:"extract_batch_size,omitempty"` // summaries per concept extraction call (default: 20)
+	ExtractMaxTokens          int `yaml:"extract_max_tokens,omitempty"` // max output tokens for concept extraction (default: 8192)
+	ExtractBatchSize          int `yaml:"extract_batch_size,omitempty"` // summaries per concept extraction call (default: 20)
 	// Temperature (SPEC-04 D2): sampling temperature for compile passes.
 	// *float64 so nil means "compile default 0"; pointer distinguishes
 	// "unset" from an explicit 0 the same way llm.CallOpts does.

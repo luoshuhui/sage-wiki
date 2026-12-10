@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/xoai/sage-wiki/internal/ontology"
 	"github.com/xoai/sage-wiki/internal/prompts"
 	"github.com/xoai/sage-wiki/internal/storage"
+	"github.com/xoai/sage-wiki/internal/store"
 	"github.com/xoai/sage-wiki/internal/trust"
 	"github.com/xoai/sage-wiki/internal/vectors"
 	publicprovider "github.com/xoai/sage-wiki/pkg/provider"
@@ -158,6 +160,12 @@ func LintPipelineWithConfig(projectDir, cfgPath string) (*PipelineLintReport, er
 	report := &PipelineLintReport{
 		ProjectDir: projectDir,
 		TotalItems: len(items),
+	}
+
+	if priorities := ResolveSourcePriorities(projectDir, cfg.Sources); len(priorities) > 0 {
+		sort.SliceStable(items, func(i, j int) bool {
+			return store.PriorityForPath(priorities, items[i].SourcePath) > store.PriorityForPath(priorities, items[j].SourcePath)
+		})
 	}
 
 	for _, it := range items {

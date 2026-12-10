@@ -4,12 +4,25 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xoai/sage-wiki/internal/store"
 )
 
-type itemStore struct{ b *backend }
+type itemStore struct {
+	b                *backend
+	prioMu           sync.RWMutex
+	sourcePriorities []store.SourcePriority
+}
+
+// SetSourcePriorities configures source-level priorities used by Claim.
+func (s *itemStore) SetSourcePriorities(priorities []store.SourcePriority) {
+	norm := store.NormalizeSourcePriorities(priorities)
+	s.prioMu.Lock()
+	s.sourcePriorities = norm
+	s.prioMu.Unlock()
+}
 
 var _ store.CompileItemStore = (*itemStore)(nil)
 
@@ -493,14 +506,27 @@ func (s *itemStore) Claim(tier int, owner string, ttl time.Duration, limit int) 
 	now := s.nowUTC()
 	until := now.Add(ttl)
 
+	s.prioMu.RLock()
+	priorities := s.sourcePriorities
+	s.prioMu.RUnlock()
+	paramIdx := 3
+	orderBy, orderArgs := store.BuildPriorityOrderBy(priorities, func() string {
+		paramIdx++
+		return fmt.Sprintf("$%d", paramIdx)
+	})
+
+	queryArgs := make([]any, 0, 3+len(orderArgs))
+	queryArgs = append(queryArgs, now, owner, limit)
+	queryArgs = append(queryArgs, orderArgs...)
+
 	var claimed []store.CompileItem
 	return claimed, s.b.WriteTx(func(tx *sql.Tx) error {
 		rows, err := tx.Query(`SELECT `+itemCols+`
 			FROM compile_items
 			WHERE `+where+` AND status != 'failed'
 				AND (lease_until IS NULL OR lease_until < $1 OR lease_owner = $2)
-			ORDER BY source_path LIMIT $3
-		`, now, owner, limit)
+			ORDER BY `+orderBy+` LIMIT $3
+		`, queryArgs...)
 		if err != nil {
 			return err
 		}

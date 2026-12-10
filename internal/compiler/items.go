@@ -3,6 +3,7 @@ package compiler
 import (
 	"database/sql"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/xoai/sage-wiki/internal/store"
@@ -22,6 +23,17 @@ type CompileItemStore struct {
 	// time.Now default precisely so no caller can silently leak wall-clock
 	// past the SDE-aware clock into DB bytes. Callers pass config.NowUTC.
 	now func() time.Time
+
+	prioMu           sync.RWMutex
+	sourcePriorities []store.SourcePriority
+}
+
+// SetSourcePriorities configures source-level priorities used by Claim.
+func (s *CompileItemStore) SetSourcePriorities(priorities []store.SourcePriority) {
+	norm := store.NormalizeSourcePriorities(priorities)
+	s.prioMu.Lock()
+	s.sourcePriorities = norm
+	s.prioMu.Unlock()
 }
 
 // NewCompileItemStore creates a new CompileItemStore. The clock is mandatory;
@@ -615,14 +627,24 @@ func (s *CompileItemStore) Claim(tier int, owner string, ttl time.Duration, limi
 	nowStr := now.Format(time.RFC3339)
 	untilStr := now.Add(ttl).Format(time.RFC3339)
 
+	s.prioMu.RLock()
+	priorities := s.sourcePriorities
+	s.prioMu.RUnlock()
+	orderBy, orderArgs := store.BuildPriorityOrderBy(priorities, func() string { return "?" })
+
+	queryArgs := make([]any, 0, 3+len(orderArgs))
+	queryArgs = append(queryArgs, nowStr, owner)
+	queryArgs = append(queryArgs, orderArgs...)
+	queryArgs = append(queryArgs, limit)
+
 	var claimed []CompileItem
 	return claimed, s.db.WriteTx(func(tx *sql.Tx) error {
 		rows, err := tx.Query(fmt.Sprintf(`SELECT `+compileItemCols+`
 			FROM compile_items
 			WHERE %s AND status != 'failed'
 				AND (lease_until IS NULL OR lease_until < ? OR lease_owner = ?)
-			ORDER BY source_path LIMIT ?
-		`, where), nowStr, owner, limit)
+			ORDER BY %s LIMIT ?
+		`, where, orderBy), queryArgs...)
 		if err != nil {
 			return err
 		}

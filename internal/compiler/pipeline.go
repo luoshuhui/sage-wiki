@@ -995,6 +995,7 @@ func setupStores(projectDir string, run *compileRun) error {
 	if run.itemStore == nil {
 		run.itemStore = NewCompileItemStore(db, config.NowUTC)
 	}
+	store.ApplySourcePriorities(run.itemStore, ResolveSourcePriorities(projectDir, cfg.Sources))
 	run.tierMgr = NewTierManager(&cfg.Compiler, run.itemStore)
 	run.bp = NewBackpressureController(providerConcurrency(cfg))
 	// SPEC-08 D6: one stopwatch registry per run; each doc's budget equals

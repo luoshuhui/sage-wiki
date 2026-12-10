@@ -1,21 +1,25 @@
 package extract
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/xoai/sage-wiki/internal/config"
+	sagelog "github.com/xoai/sage-wiki/internal/log"
 )
 
 func TestExtractPDF_DoclingCLIAndDiskCache(t *testing.T) {
@@ -361,6 +365,7 @@ func TestExtractPDF_MinerUUploadDedupAndCancelDeletesJob(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	markerPath := filepath.Join(projectDir, "cancel-hook.ran")
 	cfg := &config.Config{
 		Sources: []config.Source{{Path: projectDir, PDFExtractor: "mineru"}},
 		PDFExtractors: map[string]config.PDFExtractorConfig{
@@ -368,6 +373,7 @@ func TestExtractPDF_MinerUUploadDedupAndCancelDeletesJob(t *testing.T) {
 				BaseURL:             srv.URL,
 				TimeoutSeconds:      30,
 				PollIntervalSeconds: 1,
+				CancelCommand:       "touch " + markerPath,
 			},
 		},
 	}
@@ -387,6 +393,9 @@ func TestExtractPDF_MinerUUploadDedupAndCancelDeletesJob(t *testing.T) {
 	}
 	if cancelCalled.Load() != 1 {
 		t.Fatalf("expected DELETE /v1/parse/jobs/job_cancel to be called once, got %d", cancelCalled.Load())
+	}
+	if _, statErr := os.Stat(markerPath); statErr != nil {
+		t.Fatalf("expected cancel_command marker %s to exist: %v", markerPath, statErr)
 	}
 }
 
@@ -500,5 +509,314 @@ func TestExtractPDF_MinerUPollRetriesTransientErrors(t *testing.T) {
 	}
 	if isMinerUPermanentPollError(&mineruHTTPError{Status: http.StatusTooManyRequests}) {
 		t.Fatalf("429 must be classified as transient poll error")
+	}
+}
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestExtractPDF_DoclingDebugStreamsProgressAndErrors(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake docling is unix-only")
+	}
+
+	var logBuf syncLogBuffer
+	restore := sagelog.SetLoggerForTest(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	})))
+	defer restore()
+
+	projectDir := t.TempDir()
+	pdfPath := filepath.Join(projectDir, "book.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.4 debug stream test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	argsFile := filepath.Join(projectDir, "docling_args.txt")
+	envFile := filepath.Join(projectDir, "docling_env.txt")
+	fakeBin := filepath.Join(projectDir, "fake-docling.sh")
+	script := `#!/bin/sh
+printf "%s\n" "$@" > "` + argsFile + `"
+echo "PYTHONUNBUFFERED=$PYTHONUNBUFFERED" > "` + envFile + `"
+printf "2026-12-05 01:00:00,100\tINFO\tdocling.document_converter: Going to convert document batch...\n" >&2
+printf "2026-12-05 01:00:01,200\tDEBUG\tdocling.pipeline.standard_pdf_pipeline: PIPELINE_PROFILING Stage layout: run_id=1 pages=[1, 2] duration=1.200s\n" >&2
+printf "2026-12-05 01:00:01,250\tDEBUG\tPIL.PngImagePlugin: STREAM b'IHDR' 16 13\n" >&2
+printf "2026-12-05 01:00:01,300\tWARNING\tdocling.pipeline.base_pipeline: Slow OCR batch\n" >&2
+printf "2026-12-05 01:00:01,400\tERROR\tdocling.pipeline.standard_pdf_pipeline: Stage table failed on page 2\n" >&2
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--output" ]; then
+    out="$a"
+    prev=""
+    continue
+  fi
+  prev="$a"
+done
+echo "# Extracted OK" > "$out/book.md"
+`
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Sources: []config.Source{{Path: projectDir, Type: "paper", PDFExtractor: "docling"}},
+		PDFExtractors: map[string]config.PDFExtractorConfig{
+			"docling": {Command: fakeBin, TimeoutSeconds: 30},
+		},
+	}
+
+	sc, err := Extract(pdfPath, "paper", ExtractOpts{ProjectDir: projectDir, Config: cfg})
+	if err != nil {
+		t.Fatalf("Extract failed: %v", err)
+	}
+	if sc.Text != "# Extracted OK" {
+		t.Fatalf("unexpected text: %q", sc.Text)
+	}
+
+	argsRaw, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(argsRaw), "\n-vv\n") {
+		t.Fatalf("expected -vv to be injected when debug logging is active, args:\n%s", string(argsRaw))
+	}
+	envRaw, err := os.ReadFile(envFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(envRaw)) != "PYTHONUNBUFFERED=1" {
+		t.Fatalf("expected PYTHONUNBUFFERED=1, got %q", strings.TrimSpace(string(envRaw)))
+	}
+
+	logs := logBuf.String()
+	for _, want := range []string{
+		"Going to convert document batch...",
+		"PIPELINE_PROFILING Stage layout",
+		"Slow OCR batch",
+		"Stage table failed on page 2",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("expected log output to contain %q, got:\n%s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "PIL.PngImagePlugin") {
+		t.Errorf("unexpected third-party DEBUG noise in logs:\n%s", logs)
+	}
+
+	// Respect explicit verbosity flags (-v / --quiet) without injecting duplicate -vv
+	if !hasDoclingVerbosityArg([]string{"-v"}) || !hasDoclingVerbosityArg([]string{"--quiet"}) || !hasDoclingVerbosityArg([]string{"--verbose=1"}) {
+		t.Fatalf("expected hasDoclingVerbosityArg to detect explicit verbosity flags")
+	}
+	if hasDoclingVerbosityArg([]string{"--ocr"}) {
+		t.Fatalf("unexpected verbosity detection for unrelated flag")
+	}
+}
+
+func TestExtractPDF_DoclingFailureLogsErrorAndTail(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake docling is unix-only")
+	}
+
+	var logBuf syncLogBuffer
+	restore := sagelog.SetLoggerForTest(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{
+		Level: slog.LevelWarn,
+	})))
+	defer restore()
+
+	projectDir := t.TempDir()
+	pdfPath := filepath.Join(projectDir, "broken.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.4 broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeBin := filepath.Join(projectDir, "fail-docling.sh")
+	script := `#!/bin/sh
+echo "Traceback (most recent call last):" >&2
+echo "RuntimeError: PDF backend crashed on page 5" >&2
+exit 1
+`
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Sources: []config.Source{{Path: projectDir, Type: "paper", PDFExtractor: "docling"}},
+		PDFExtractors: map[string]config.PDFExtractorConfig{
+			"docling": {Command: fakeBin, TimeoutSeconds: 30},
+		},
+	}
+
+	_, err := Extract(pdfPath, "paper", ExtractOpts{ProjectDir: projectDir, Config: cfg})
+	if err == nil {
+		t.Fatalf("expected Extract to fail")
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "level=ERROR") || !strings.Contains(logs, "PDF backend crashed on page 5") {
+		t.Fatalf("expected ERROR log with failure detail, got:\n%s", logs)
+	}
+}
+
+func TestExtractPDF_MinerUProgressAndErrorLogging(t *testing.T) {
+	var logBuf syncLogBuffer
+	restore := sagelog.SetLoggerForTest(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+	})))
+	defer restore()
+
+	projectDir := t.TempDir()
+	pdfPath := filepath.Join(projectDir, "progress.pdf")
+	if err := os.WriteFile(pdfPath, []byte("%PDF-1.4 mineru progress"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var pollCalls atomic.Int32
+	var failMode atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/uploads":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "up_p",
+				"status": "completed",
+				"file":   map[string]any{"id": "file_p"},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/parse/jobs":
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"job_id": "job_prog",
+				"status": "queued",
+				"tier":   "standard",
+				"files":  []any{},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/parse/jobs/job_prog":
+			if failMode.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"job_id": "job_prog",
+					"status": "failed",
+					"files": []map[string]any{{
+						"status": "failed",
+						"error":  map[string]any{"code": "OCR_OOM", "message": "out of memory"},
+					}},
+				})
+				return
+			}
+			switch pollCalls.Add(1) {
+			case 1:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"job_id": "job_prog",
+					"status": "running",
+					"progress": map[string]any{
+						"completed":       0,
+						"total":           1,
+						"extracted_pages": 3,
+						"total_pages":     10,
+						"stage":           "ocr",
+					},
+					"files": []map[string]any{{"status": "running"}},
+				})
+			case 2:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"job_id": "job_prog",
+					"status": "running",
+					"progress": map[string]any{
+						"completed":       0,
+						"total":           1,
+						"extracted_pages": 8,
+						"total_pages":     10,
+						"stage":           "layout",
+					},
+					"files": []map[string]any{{"status": "running"}},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"job_id": "job_prog",
+					"status": "completed",
+					"progress": map[string]any{
+						"completed":       1,
+						"total":           1,
+						"extracted_pages": 10,
+						"total_pages":     10,
+					},
+					"files": []map[string]any{{
+						"status": "completed",
+						"parse":  map[string]any{"model_used": "vlm", "duration_ms": 1234},
+						"output_files": map[string]any{
+							"markdown": map[string]any{"file_id": "file_md_prog", "bytes": 24},
+						},
+					}},
+				})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/files/file_md_prog/content":
+			_, _ = w.Write([]byte("# Progress OK\n"))
+		default:
+			http.Error(w, "unexpected route", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := &config.Config{
+		Sources: []config.Source{{Path: projectDir, PDFExtractor: "mineru"}},
+		PDFExtractors: map[string]config.PDFExtractorConfig{
+			"mineru": {
+				BaseURL:             srv.URL,
+				TimeoutSeconds:      30,
+				PollIntervalSeconds: 1,
+			},
+		},
+	}
+
+	sc, err := Extract(pdfPath, "paper", ExtractOpts{ProjectDir: projectDir, Config: cfg})
+	if err != nil {
+		t.Fatalf("Extract failed: %v", err)
+	}
+	if sc.Text != "# Progress OK" {
+		t.Fatalf("unexpected text: %q", sc.Text)
+	}
+
+	logs := logBuf.String()
+	for _, want := range []string{
+		"mineru upload ready",
+		"mineru job submitted",
+		"pages=3/10",
+		"stage=ocr",
+		"pages=8/10",
+		"stage=layout",
+		"mineru downloading markdown",
+		"model_used=vlm",
+		"parse_duration_ms=1234",
+	} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("expected MinerU log to contain %q, got:\n%s", want, logs)
+		}
+	}
+
+	// Verify failure case logs level=ERROR with API error detail
+	failMode.Store(true)
+	pdfFailPath := filepath.Join(projectDir, "fail.pdf")
+	if err := os.WriteFile(pdfFailPath, []byte("%PDF-1.4 mineru fail"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Extract(pdfFailPath, "paper", ExtractOpts{ProjectDir: projectDir, Config: cfg}); err == nil {
+		t.Fatalf("expected failure when MinerU job returns failed status")
+	}
+	logs = logBuf.String()
+	if !strings.Contains(logs, "level=ERROR") || !strings.Contains(logs, "OCR_OOM") || !strings.Contains(logs, "out of memory") {
+		t.Fatalf("expected ERROR log with OCR_OOM detail, got:\n%s", logs)
 	}
 }

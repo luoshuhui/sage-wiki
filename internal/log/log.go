@@ -1,6 +1,7 @@
 package log
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -53,6 +54,11 @@ func Debug(msg string, args ...any) { logger.Debug(msg, args...) }
 func Info(msg string, args ...any)  { logger.Info(msg, args...) }
 func Warn(msg string, args ...any)  { logger.Warn(msg, args...) }
 func Error(msg string, args ...any) { logger.Error(msg, args...) }
+
+// IsDebug reports whether debug logging (-vv) is currently enabled.
+func IsDebug() bool {
+	return logger.Enabled(context.Background(), slog.LevelDebug)
+}
 
 // Op wraps an error with operation context.
 type Op string

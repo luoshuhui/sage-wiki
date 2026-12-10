@@ -1,7 +1,9 @@
 package log
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"testing"
 )
 
@@ -30,4 +32,36 @@ func TestSetVerbose(t *testing.T) {
 	Debug("test debug message")
 	SetVerbose(false)
 	Info("test info message")
+}
+
+func TestIsDebug(t *testing.T) {
+	t.Cleanup(func() { SetVerbosity(0) })
+
+	SetVerbosity(0)
+	if IsDebug() {
+		t.Fatal("IsDebug() = true at verbosity 0, want false")
+	}
+
+	SetVerbosity(1)
+	if IsDebug() {
+		t.Fatal("IsDebug() = true at verbosity 1, want false")
+	}
+
+	SetVerbosity(2)
+	if !IsDebug() {
+		t.Fatal("IsDebug() = false at verbosity 2, want true")
+	}
+
+	var buf bytes.Buffer
+	restore := SetLoggerForTest(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{
+		Level: slog.LevelWarn,
+	})))
+	if IsDebug() {
+		restore()
+		t.Fatal("IsDebug() = true with WARN test logger, want false")
+	}
+	restore()
+	if !IsDebug() {
+		t.Fatal("IsDebug() = false after restoring verbosity 2, want true")
+	}
 }
